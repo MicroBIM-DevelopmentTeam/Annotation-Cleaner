@@ -350,12 +350,14 @@ def verify_overlaps_shapely(result, movables, fixed_obstacles, min_separation=0.
     return overlaps
 
 
-def run_optimization(input_data):
+def run_optimization(input_data, **kwargs):
     """
     Run the full optimization pipeline on parsed JSON data.
 
     Args:
         input_data: List of element dicts (same structure as the input JSON file)
+        **kwargs: forwarded to `_run_optimization_core` — see its docstring
+                  for tunables (use_regions, pipe_buffer, min_separation, ...)
 
     Returns:
         dict with keys:
@@ -367,11 +369,43 @@ def run_optimization(input_data):
     np.random.seed(0)
 
     movables, fixed_obstacles, placement_bounds = load_problem_data_from_list(input_data)
-    return _run_optimization_core(movables, fixed_obstacles, placement_bounds)
+    return _run_optimization_core(movables, fixed_obstacles, placement_bounds, **kwargs)
 
 
-def _run_optimization_core(movables, fixed_obstacles, placement_bounds, save_visuals=False):
-    """Core optimization logic shared by run_optimization and main."""
+def _run_optimization_core(
+    movables, fixed_obstacles, placement_bounds,
+    save_visuals=False,
+    use_regions=None,
+    pipe_buffer=0.5,
+    min_region_area=10.0,
+    region_split_separation=0.001,
+    pull_min_margin=0.1,
+    min_separation=0.01,
+    search_step=None,
+    max_search_radius=None,
+    debug=False,
+):
+    """Core optimization logic shared by run_optimization and main.
+
+    Args:
+        movables, fixed_obstacles, placement_bounds: from load_problem_data
+        use_regions: None=auto (split if pipes>0 and movables>15),
+                     True=force splitting, False=treat as single region
+        pipe_buffer: buffer around pipes used to separate regions (split stage)
+        min_region_area: drop split regions smaller than this
+        region_split_separation: object-to-pipe clearance at split stage
+        pull_min_margin: margin from region boundary in pull-inside stage
+        min_separation: object-to-object & object-to-fixed clearance at optimize stage
+        search_step: spiral/grid step (None = auto-tune from object sizes)
+        max_search_radius: max distance an object may travel (None = auto-tune)
+        debug: when True, save before/after visualization PNGs
+               (regions_before.png, regions_after.png, before.png, after.png)
+    """
+    # Keep original target positions & fixed obstacles for the "before" plot
+    # before pull/optimize mutates them.
+    if debug:
+        debug_original_targets = [np.array(m["target"]).copy() for m in movables]
+        debug_fixed_original = list(fixed_obstacles)
     print(f"Loaded {len(movables)} movables and {len(fixed_obstacles)} fixed obstacles")
     print(f"Placement bounds: X={placement_bounds[0]}, Y={placement_bounds[1]}")
 
@@ -386,18 +420,21 @@ def _run_optimization_core(movables, fixed_obstacles, placement_bounds, save_vis
     print("=" * 80)
 
     start_time = time.time()
-    use_regions = n_pipes > 0 and len(movables) > 15
+    if use_regions is None:
+        use_regions = n_pipes > 0 and len(movables) > 15
 
     if use_regions:
         fixed_per_region, movables_per_region, regions_info = split_into_regions(
             movables, fixed_obstacles, placement_bounds,
-            pipe_buffer=0.5, min_region_area=10.0, min_separation=0.001,
+            pipe_buffer=pipe_buffer,
+            min_region_area=min_region_area,
+            min_separation=region_split_separation,
         )
         if len(regions_info) <= 1:
             print("Only 1 region created, falling back to single-region mode")
             use_regions = False
     else:
-        print("Skipping region splitting (no pipes or too few movables)")
+        print("Region splitting disabled — treating whole area as a single region")
 
     if not use_regions:
         all_fixed_single = [obs for obs in fixed_obstacles if obs.get("center") is not None]
@@ -434,7 +471,7 @@ def _run_optimization_core(movables, fixed_obstacles, placement_bounds, save_vis
         region_idx, movs, region_info = args
         if len(movs) == 0 or region_info.get("shapely_polygon") is None:
             return region_idx, 0
-        adjusted = pull_movables_into_region(movs, region_info["shapely_polygon"], min_margin=0.1)
+        adjusted = pull_movables_into_region(movs, region_info["shapely_polygon"], min_margin=pull_min_margin)
         return region_idx, adjusted
 
     with ThreadPoolExecutor() as executor:
@@ -463,14 +500,16 @@ def _run_optimization_core(movables, fixed_obstacles, placement_bounds, save_vis
 
     _min_dims = [min(w, h) for w, h in _obj_dims]
     _max_dims = [max(w, h) for w, h in _obj_dims]
-    search_step = float(np.clip(np.min(_min_dims) * 0.2, 0.05, 2.0))
-    # Use median (not max) so one large object doesn't inflate the radius for everyone.
-    max_search_radius = float(np.clip(np.median(_max_dims) * 4.0, 2.0, 25.0))
+    if search_step is None:
+        search_step = float(np.clip(np.min(_min_dims) * 0.2, 0.05, 2.0))
+    if max_search_radius is None:
+        # Use median (not max) so one large object doesn't inflate the radius for everyone.
+        max_search_radius = float(np.clip(np.median(_max_dims) * 4.0, 2.0, 25.0))
 
     print(f"\nAuto-tuned parameters from {len(_obj_dims)} objects:\n"
           f"  obj smallest dim: min={min(_min_dims):.3f}, median={np.median(_min_dims):.3f}, max={max(_min_dims):.3f}\n"
           f"  obj largest dim:  min={min(_max_dims):.3f}, median={np.median(_max_dims):.3f}, max={max(_max_dims):.3f}\n"
-          f"  → search_step={search_step:.3f}, max_search_radius={max_search_radius:.2f}")
+          f"  → search_step={search_step:.3f}, max_search_radius={max_search_radius:.2f}, min_separation={min_separation}")
 
     # ========== OPTIMIZE ==========
     print("\n" + "=" * 80)
@@ -480,7 +519,7 @@ def _run_optimization_core(movables, fixed_obstacles, placement_bounds, save_vis
     start_time = time.time()
     all_results, all_x0s, region_indices = greedy_optimize_with_regions(
         movables_per_region, fixed_per_region, regions_info,
-        min_separation=0.01, search_step=search_step, max_search_radius=max_search_radius,
+        min_separation=min_separation, search_step=search_step, max_search_radius=max_search_radius,
     )
     opt_time = time.time() - start_time
     print(f"\nGreedy optimization completed in {opt_time:.2f} seconds ({opt_time/60:.2f} minutes)")
@@ -539,6 +578,53 @@ def _run_optimization_core(movables, fixed_obstacles, placement_bounds, save_vis
 
     # Build output data
     output_data = build_output_data(combined_result, movables, overlapping_indices)
+
+    # ========== DEBUG VISUALIZATIONS ==========
+    if debug:
+        print("\nGenerating debug visualizations...")
+        # Build per-region original-position lists for "before" plot
+        debug_original_positions = []
+        for region_movables in movables_per_region:
+            region_pos = []
+            for mov in region_movables:
+                oi = element_to_idx[(mov["ElementId"], mov["SegmentIndex"])]
+                region_pos.append(debug_original_targets[oi])
+            debug_original_positions.append(region_pos)
+
+        plot_regions_with_positions(
+            regions_info, movables_per_region, fixed_per_region,
+            debug_original_positions, placement_bounds,
+            filename="regions_before.png",
+        )
+
+        # Per-region final positions for "after" plot
+        debug_final_positions = []
+        for region_movables in movables_per_region:
+            region_pos = []
+            for mov in region_movables:
+                oi = element_to_idx[(mov["ElementId"], mov["SegmentIndex"])]
+                region_pos.append(combined_result[oi * 2: oi * 2 + 2])
+            debug_final_positions.append(region_pos)
+
+        plot_regions_with_positions(
+            regions_info, movables_per_region, fixed_per_region,
+            debug_final_positions, placement_bounds,
+            filename="regions_after.png",
+        )
+
+        # Flat original-positions vector for plot_result
+        combined_original = np.zeros(len(movables) * 2)
+        for i, p in enumerate(debug_original_targets):
+            combined_original[i * 2] = p[0]
+            combined_original[i * 2 + 1] = p[1]
+
+        plot_result(
+            combined_result, combined_original, movables,
+            debug_fixed_original, debug_fixed_original,
+            placement_bounds,
+            overlapping_indices=overlapping_indices,
+        )
+        print("Debug PNGs saved: regions_before.png, regions_after.png, before.png, after.png")
 
     print(f"\nTotal time: {total_time:.2f}s")
     print(f"Average displacement: {displacement_metric:.4f}")
