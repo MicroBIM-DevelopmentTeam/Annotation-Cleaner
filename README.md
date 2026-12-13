@@ -25,17 +25,21 @@ Both file flags are optional. With no arguments, the cleaner reads `AnnotationCl
 
 Build the application manually on Windows and put the complete bundle in `Annotation_cleaner/`. Include `AnnotationCleaner.exe`, `mimalloc.dll`, `mimalloc-redirect.dll`, and the entire `_internal/` directory, including its `.pyd` files. CI publishes the files committed to this directory, so rebuild it whenever the source changes.
 
-Push to `main` or `Windows` with `[release]` anywhere in the **last commit message**. For example, on `main`, stage any source changes along with the bundle.
+Push to `main` or `Windows` with `[release]` anywhere in the **last commit message**. Put the version immediately after the marker and use the commit body for release notes. On `main`, stage any source changes along with the bundle.
 
 ```bash
 git add -A -- Annotation_cleaner/
-git commit -m "Update Windows bundle [release]"
+git commit -m "[release] v2.0.0" -m "Improved grid placement, reduced pipe crossings, and faster execution."
 git push origin main
 ```
 
 The [release workflow](.github/workflows/ci.yml) skips unmarked pushes. When merging a pull request, include the marker in the final merge or squash commit. Pull requests, tags and manual runs do not trigger releases.
 
-GitHub Actions runs pytest on Linux and Windows and checks the committed executable against sample 4. If all checks pass, it creates a tag on the pushed commit and publishes a ZIP under **Releases**. The version is `v1.0.<workflow run number>`, so numbers may skip. For run 42, download `AnnotationCleaner-v1.0.42-windows-x64.zip`, extract the whole folder, and run `Annotation_cleaner\AnnotationCleaner.exe`.
+GitHub Actions runs pytest on Linux and Windows and checks the committed executable against sample 4. After the checks pass, this example tags the pushed commit as `v2.0.0` and publishes **AnnotationCleaner v2.0.0** with `AnnotationCleaner-v2.0.0-windows-x64.zip`. Extract the whole ZIP and run `Annotation_cleaner\AnnotationCleaner.exe`.
+
+- Use a new `vMAJOR.MINOR.PATCH` tag for each explicit release. An existing tag stops publication.
+- Omit the version for automatic numbering. A message like `Update bundle [release]` increments the highest stable version tag's patch number, so `v2.0.0` becomes `v2.0.1`. With no stable tags, the first version is `v1.0.1`.
+- GitHub generates release notes when the commit body is empty.
 
 ## Grid placement (default)
 

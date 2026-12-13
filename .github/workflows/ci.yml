@@ -75,15 +75,11 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          # Include version tags for automatic patch numbering and duplicate checks.
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Publish the complete Windows bundle
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          version="v1.0.${GITHUB_RUN_NUMBER}"
-          asset="AnnotationCleaner-${version}-windows-x64.zip"
-          git archive --format=zip --output="$asset" "$GITHUB_SHA" -- Annotation_cleaner/
-          gh release create "$version" "$asset" \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "AnnotationCleaner $version" --generate-notes
+        run: python3 scripts/release.py
