@@ -1,130 +1,33 @@
 # Annotation Placement Optimizer
 
-A collision-free placement optimization system for BIM/MEP annotation objects. The system resolves overlaps between movable annotation objects while respecting fixed obstacles (pipes, equipment) and region boundaries.
+The cleaner places movable annotation polygons around fixed geometry. It preserves each text's rotation and reports unresolved placements in the output JSON.
 
-## Overview
+## Grid placement (default)
 
-The optimizer uses a **region-based greedy placement** approach that guarantees zero overlaps by construction. The space is divided into regions using pipe networks as natural dividers, then each region is optimized independently.
+Run the sample from the repository root.
 
-## Pipeline
-
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                            OPTIMIZATION PIPELINE                             │
-└─────────────────────────────────────────────────────────────────────────────┘
-
-    ┌──────────────┐     ┌──────────────┐     ┌──────────────┐     ┌──────────────┐
-    │   STAGE 1    │     │  STAGE 1.5   │     │   STAGE 2    │     │   STAGE 3    │
-    │    Region    │ ──▶ │     Pull     │ ──▶ │    Greedy    │ ──▶ │   Combine    │
-    │   Splitting  │     │    Inside    │     │  Placement   │     │   & Verify   │
-    └──────────────┘     └──────────────┘     └──────────────┘     └──────────────┘
-          │                    │                    │                    │
-          ▼                    ▼                    ▼                    ▼
-    Divide space by      Ensure all movables   Place objects one    Merge results,
-    subtracting pipes    are fully inside      by one, avoiding     verify 0 overlaps
-    from boundary        their assigned region all collisions
+```bash
+python3 main.py --input tests/data/AnnotationCleaner_CurveLoops4.json --output sample4-grid.json
 ```
 
-## Key Components
+- The grid uses the rotated bounding widths and heights of valid labels. On each axis it tries common dimensions (25th, 50th, 75th and 90th percentiles) and picks the one minimizing average occupied span. The pitch is the chosen dimension plus `--min-separation`. Complete rows and columns are centered with equal leftover margins.
+- A label may occupy several cells. Its mask covers the rotated footprint with half the clearance on each side. Whole polygons are checked against fixed geometry and drawing bounds. The optimizer accounts for offsets between the origin and the center of the rotated bounding box.
+- SciPy's mixed-integer solver assigns labels across the entire drawing. It first maximizes the number placed, then minimizes the number of labels whose connections cross pipes, then minimizes total squared displacement. Moving a label whose input footprint clears fixed geometry and drawing bounds adds a penalty equal to the square of the shorter cell dimension. Labels are sorted by `(ElementId, SegmentIndex)` for reproducible input ordering.
+- Automatic search starts at four times the median longest side, clamped to 2–25 drawing units. If the initial radius is below 25 and a complete crossing-free layout fails, the grid expands that radius once by 75%, capped at 25. An explicit `--max-search-radius` disables expansion. All distances are measured from the input origin.
+- Unassigned labels stay at their targets and other placements must clear them. Zero-area texts stay unresolved and their line or point geometry remains an obstacle. The solver has a 100-node search limit per attempt. It reports when it uses a feasible solution without proving optimality.
+- Check both the final overlap count and the individual `state` values. Zero overlaps can still leave malformed or unplaceable labels marked `not_solved`. The output only contains movables. To repeat cleaning, merge them with the original fixed geometry.
 
-### 1. Region Splitting (`region_simple.py`)
+## Pipe crossings
 
-Divides the placement space into independent regions using the **pipe subtraction method**:
+A connection may cross a pipe when clear slots are insufficient. A crossing never permits the annotation footprint to overlap a pipe, another obstacle or another label. For a single label needing a crossing, the grid chooses the nearest valid candidate. When several labels compete for slots, it evaluates their assignments together.
 
-```python
-fixed_per_region, movables_per_region, regions_info = split_into_regions(
-    movables, 
-    fixed_obstacles, 
-    placement_bounds,
-    pipe_buffer=0.5,       # Buffer for detecting pipe connections
-    min_region_area=10.0,  # Filter tiny regions
-)
-```
+- If `HostElementId` matches a fixed element, the cleaner estimates the attachment at the point on the host closest to the input origin. It tests a straight line from that point to the proposed origin, ignoring the host's own pipe segments.
+- Without a matching host, the cleaner tests the movement from the input origin to the proposed origin. This approximates crossing risk. It allows the label to leave a pipe containing its starting point.
+- The summary counts labels whose final straight line crosses at least one other pipe. Touching a pipe boundary alone does not count. A valid placement with a crossing remains `solved`. The output retains `HostElementId` when supplied.
 
-**How it works:**
-1. Create boundary polygon from placement bounds
-2. Buffer all pipes and merge connected ones
-3. Subtract buffered pipes from boundary
-4. Resulting pieces become separate regions
-5. Assign movables to regions based on their center point
-Run with `--debug` to inspect `plots/regions_after.png`.
-### 2. Pull Into Region (`greedy_optimizer.py`)
+## Greedy placement
 
-Ensures all movables are **fully contained** within their assigned region before optimization.
-
-**Problem:** A movable's center may be in Region A, but its polygon extends into Region B.
-
-**Solution:** Find the minimum displacement to pull the entire polygon inside:
-
-```python
-# Find the part of the polygon that's INSIDE the region
-inside_part = mov_poly.intersection(region_poly)
-
-# Direction: from target toward inside part centroid
-direction = inside_centroid - target
-
-# Move along direction until entire polygon fits
-for dist in np.arange(0.1, 50, 0.1):
-    test_pos = target + direction * dist
-    if inner_region.contains(get_movable_polygon(mov, test_pos)):
-        mov["target"] = test_pos
-        break
-```
-
-### 3. Greedy Placement (`greedy_optimizer.py`)
-
-Places objects one-by-one, guaranteeing zero overlaps by construction.
-
-**Key insight:** Objects already at valid positions should stay there.
-
-```python
-# PHASE 1: Identify objects already at valid positions
-for mov in movables:
-    if is_inside_region(mov) and not overlaps_fixed_obstacles(mov):
-        valid_at_target.append(mov)
-    else:
-        need_placement.append(mov)
-
-# PHASE 2: Place valid objects first (largest first for priority)
-for mov in sorted(valid_at_target, by_size, largest_first):
-    if not overlaps_already_placed(mov):
-        place_at_target(mov)  # No movement needed!
-    else:
-        need_placement.append(mov)
-
-# PHASE 3: Place remaining objects using spiral search
-for mov in sorted(need_placement, by_size, largest_first):
-    new_pos = find_nearest_valid_position(mov)
-    place_at(mov, new_pos)
-```
-
-### 4. Position Search
-
-`find_nearest_valid_position` checks the target, searches outward on a grid-snapped spiral, then tries nearby grid slots using a KD-tree. If no valid position is found, the annotation keeps its target for final verification.
-
-### 5. Collision Detection
-
-Uses **Shapely** for robust polygon operations:
-
-```python
-def check_position_valid(mov, position, obstacle_union, placed_polys, region_poly):
-    mov_poly = get_movable_polygon(mov, position)
-    
-    # Must be inside region
-    if not region_poly.contains(mov_poly):
-        return False
-    
-    # Must not overlap fixed obstacles
-    if mov_poly.buffer(min_separation/2).intersects(obstacle_union):
-        return False
-    
-    # Must not overlap already-placed movables
-    for placed in placed_polys:
-        if mov_poly.buffer(min_separation/2).intersects(placed):
-            return False
-    
-    return True
-```
+Pass `--optimizer greedy` to place labels one at a time. The optimizer first keeps valid, clear targets when possible. It searches outward for other labels using a snapped spiral and nearby grid slots. If no clear connection fits, it uses the nearest physically valid crossing candidate found. Earlier assignments can limit the options for later labels.
 
 ## Geometry Handling
 
@@ -166,56 +69,25 @@ def get_movable_polygon(mov, position):
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
-| `min_separation` | 0.1 | Minimum gap between objects |
-| `search_step` | 0.3 | Step size for spiral search |
-| `max_search_radius` | 50.0 | Maximum search distance from target |
-| `pipe_buffer` | 0.5 | Buffer for detecting pipe connections |
-| `min_region_area` | 10.0 | Filter regions smaller than this |
-| `min_margin` | 0.1 | Margin from region boundary |
-
-## Output
-
-```python
-# Final positions as flat array [x0, y0, x1, y1, ...]
-combined_result = np.array([...])
-
-# Metrics
-displacement = np.linalg.norm(final - original, axis=1)
-avg_displacement = displacement.mean()
-max_displacement = displacement.max()
-
-# Overlap verification (should be 0)
-overlaps = find_all_overlaps(result, movables, fixed_obstacles)
-```
-
-## Visualization
-
-The system generates several visualization files:
-
-| File | Description |
-|------|-------------|
-| `plots/regions_before.png` | Two-panel view showing regions and movables before optimization |
-| `plots/regions_after.png` | Two-panel view after optimization |
-| `plots/before.png` | Standard view with original positions |
-| `plots/after.png` | Standard view with optimized positions |
-| `output.json` | Final positions in JSON format |
+| `--optimizer` | grid | Greedy search or joint grid assignment |
+| `--min-separation` | 0.01 | Minimum gap between objects |
+| `--search-step` | auto | Step size for greedy placement only |
+| `--max-search-radius` | auto | Maximum search distance from target |
+| `--debug` | off | Save `plots/<input-stem>_before.png` and `plots/<input-stem>_after.png` |
+| `--allow-overlaps` | off | Warn and exit successfully if overlaps remain after saving |
 
 ## Usage
 
-Run from the repository root. The default input is `tests/data/AnnotationCleaner_CurveLoops.json`.
+Run from the repository root and specify the input file.
 
 ```bash
-python3 main.py
-python3 main.py tests/data/AnnotationCleaner_CurveLoops4.json output.json --no-regions --debug
+python3 main.py --input tests/data/AnnotationCleaner_CurveLoops.json --output output.json --debug
 python3 main.py --help
 ```
 
-- `--no-regions` skips both pipe splitting and pulling. The optimizer still checks drawing bounds and fixed obstacles.
-- Automatic mode and `--force-regions` retain the pull step even when only one region remains.
-- `--debug` writes the four PNGs listed above to `plots/`.
-- Check each annotation's `state` for unresolved overlaps or placements outside its region.
-
 Install test dependencies with `python3 -m pip install -r requirements-dev.txt` and run `python3 -m pytest`.
+
+For the full debug regression, select **Run All Annotation Regressions (Debug Plots)** in VS Code or run `python3 -m pytest -v -s tests/regression.py`. This separate, slower suite runs every JSON file in `tests/data/` through the CLI with `--debug`. It checks for overlaps, verifies the output labels, and saves both plots per sample in `plots/`. Each case uses a temporary output directory so the project's `output.json` stays untouched.
 
 ## Files
 
@@ -223,27 +95,15 @@ Install test dependencies with `python3 -m pip install -r requirements-dev.txt` 
 |------|---------|
 | `main.py` | Command-line entry point |
 | `engine/pipeline.py` | Annotation optimization workflow |
-| `engine/region_simple.py` | Region splitting |
-| `engine/greedy_optimizer.py` | Pulling and placement |
+| `engine/pipe_visibility.py` | Host lookup and straight-line pipe crossing checks |
+| `engine/greedy_optimizer.py` | Sequential placement |
+| `engine/grid_optimizer.py` | Centered grid, rotated masks and joint assignment |
 | `engine/verification.py` | Final overlap checks |
+| `utiles/plotting.py` | Before and after debug plots |
+| `utiles/plot_paths.py` | Generated plot paths |
 | `tests/data/` | Sample inputs |
-| `tests/` | Local regression tests and sample data |
-
-## Performance
-
-- **Region splitting:** O(n) where n = number of pipes
-- **Greedy placement:** O(m² × s) where m = movables per region, s = search positions
-- **Typical runtime:** 1-5 seconds for ~100 movables
+| `tests/` | Local regression tests |
 
 ## Limitations
 
-1. Greedy approach may not find globally optimal solution
-2. Very crowded regions may require large displacements
-3. Non-convex movables are approximated by convex hull
-
-## Future Improvements
-
-- [ ] Parallel region optimization
-- [ ] Simulated annealing for local refinement
-- [ ] Support for non-convex polygons
-- [ ] Weighted displacement (prefer certain objects to stay in place)
+The cleaner approximates non-convex outlines by their convex hulls. A crossing can be necessary for the available grid slots and search radius even if a different grid or a longer search would find a clear placement. The input does not specify the exact leader route.

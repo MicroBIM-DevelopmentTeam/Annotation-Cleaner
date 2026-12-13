@@ -49,6 +49,8 @@ def load_problem_data(json_path):
         }
 
         if item.get("IsMovable"):
+            if "HostElementId" in item:
+                element["HostElementId"] = item["HostElementId"]
             element["target"] = origin
             element["origin_z"] = origin_z
             movables.append(element)
@@ -68,8 +70,6 @@ def load_problem_data(json_path):
     x_max, y_max = all_coords.max(axis=0)
 
     # Add a modest margin (10% of the range on each side).
-    # Keeps breathing room for edge placements without making the outer
-    # "leftover" region (Region 0) as unnecessarily large as 20%.
     x_range = x_max - x_min
     y_range = y_max - y_min
     margin_x = 0.1 * x_range
@@ -114,6 +114,8 @@ def build_output_data(xvec, movables, overlapping_indices=None):
             "SegmentIndex": movable["SegmentIndex"],
             "state": state,
         }
+        if "HostElementId" in movable:
+            element["HostElementId"] = movable["HostElementId"]
         output_data.append(element)
 
     return output_data

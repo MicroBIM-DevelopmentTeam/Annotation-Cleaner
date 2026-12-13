@@ -2,15 +2,18 @@
 Plotting functions for visualizing optimization results.
 """
 
-from .plot_paths import plot_path
-import numpy as np
 import matplotlib.pyplot as plt
+import numpy as np
 from matplotlib.patches import Polygon
-from .polygon_utils import translate_polygon, get_convex_hull_vertices, unpack_xy
+
+from engine.polygon_utils import get_convex_hull_vertices, translate_polygon, unpack_xy
+
+from .plot_paths import plot_path
 
 
 def plot_result(
-    xvec, xvec_initial, movables, fixed_obstacles, placement_bounds, overlapping_indices=None
+    xvec, xvec_initial, movables, fixed_obstacles, placement_bounds,
+    overlapping_indices=None, plot_prefix="", elapsed=None,
 ):
     """
     Plot the optimization results showing before and after states in separate files.
@@ -92,9 +95,9 @@ def plot_result(
 
     ax1.legend(loc="upper right")
     plt.tight_layout()
-    plt.savefig(plot_path("before.png"), dpi=600, bbox_inches="tight")
+    plt.savefig(plot_path(f"{plot_prefix}before.png"), dpi=600, bbox_inches="tight")
     plt.close(fig1)
-    print("Saved before.png")
+    print(f"Saved {plot_prefix}before.png")
 
     # =============== AFTER PLOT ===============
     fig2, ax2 = plt.subplots(1, 1, figsize=(10, 8))
@@ -102,7 +105,13 @@ def plot_result(
     ax2.set_xlim(placement_bounds[0])
     ax2.set_ylim(placement_bounds[1])
     ax2.grid(True, alpha=0.3)
-    ax2.set_title("After Optimization", fontsize=14, fontweight="bold")
+    solved = len(movables) - len(overlapping_indices if overlapping_indices is not None else ())
+    summary = f"Total movables {len(movables):,}    |    Solved {solved:,}"
+    if elapsed is not None:
+        summary = f"Execution time {elapsed:.2f} s    |    {summary}"
+    ax2.set_title("After Optimization", fontsize=14, fontweight="bold", pad=26)
+    ax2.text(0.5, 1, summary, transform=ax2.transAxes, ha="center", va="bottom",
+             fontsize=10, color="#334155")
 
     # plot fixed obstacles (same as before)
     for idx, obs in enumerate(fixed_obstacles):
@@ -169,6 +178,6 @@ def plot_result(
 
     ax2.legend(loc="upper right")
     plt.tight_layout()
-    plt.savefig(plot_path("after.png"), dpi=600, bbox_inches="tight")
+    plt.savefig(plot_path(f"{plot_prefix}after.png"), dpi=600, bbox_inches="tight")
     plt.close(fig2)
-    print("Saved after.png")
+    print(f"Saved {plot_prefix}after.png")

@@ -1,36 +1,13 @@
 # Annotation Cleaner — Windows executable
 
+Build the current source on Windows with the project dependencies and PyInstaller installed.
 
-Annotation_cleaner/Annotation_cleaner.exe
-
-positional arguments:
-  input                 Input JSON file (default: tests/data/AnnotationCleaner_CurveLoops.json)
-  output                Output JSON file (default: output.json)
-
-options:
-  -h, --help            show this help message and exit
-  --debug               Save before/after visualization PNGs in plots/ (regions_before.png, regions_after.png, before.png, after.png). (default: False)
-
-Region splitting:
-  --no-regions          Skip region splitting and pulling. Avoids cross-region overlaps caused by per-region optimization. (default: False)
-  --force-regions       Force region splitting even when the auto-heuristic would skip it. (default: False)
-  --pipe-buffer PIPE_BUFFER
-                        Buffer around pipes when splitting into regions. (default: 0.5)
-  --min-region-area MIN_REGION_AREA
-                        Drop split regions smaller than this area. (default: 10.0)
-  --region-split-separation REGION_SPLIT_SEPARATION
-                        Object-to-pipe clearance applied during region splitting. (default: 0.001)
-
-Pull movables inside region:
-  --pull-min-margin PULL_MIN_MARGIN
-                        Margin from region boundary when pulling objects inside. (default: 0.1)
-
-Greedy placement:
-  --min-separation MIN_SEPARATION
-                        Minimum gap between objects (and between object and fixed obstacles). (default: 0.01)
-  --search-step SEARCH_STEP
-                        Spiral/grid step size. Default: auto-tuned from object sizes. (default: None)
-  --max-search-radius MAX_SEARCH_RADIUS
-                        Max distance an object may travel from its target. Default: auto-tuned (median object size × 4, capped at 25). (default: None)
-
+```powershell
 python -m PyInstaller --onefile --clean --name Annotation_cleaner main.py
+.\dist\Annotation_cleaner.exe --input tests/data/AnnotationCleaner_CurveLoops4.json --output output.json --debug
+.\dist\Annotation_cleaner.exe --help
+```
+
+The executable uses the same [placement options as main.py](README.md#parameters). The default grid optimizer considers the whole drawing and allows a connection to cross a pipe when needed to place a label. The summary counts these crossings separately from footprint overlaps.
+
+Use `--debug` to save before and after PNGs in `plots/` using the input filename as a prefix. Rebuild older binaries to pick up changes to the command line and placement logic.

@@ -10,10 +10,20 @@
             "request": "launch",
             "program": "main.py",
             "args": [
-                "--input", "tests/data/AnnotationCleaner_CurveLoops.json",
+                "--input", "tests/data/AnnotationCleaner_CurveLoops2.json",
                 "--debug",
                 "--allow-overlaps"
             ],
+            "console": "integratedTerminal",
+            "justMyCode": false
+        },
+        {
+            "name": "Run All Annotation Regressions (Debug Plots)",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "pytest",
+            "cwd": "${workspaceFolder}",
+            "args": ["-v", "-s", "tests/regression.py"],
             "console": "integratedTerminal",
             "justMyCode": false
         }
