@@ -13,7 +13,7 @@ def test_optimizer_selection(monkeypatch):
 
 def test_min_separation_fraction(monkeypatch):
     monkeypatch.setattr("sys.argv", ["main.py"])
-    assert main.parse_args().min_separation == 0.05
+    assert main.parse_args().min_separation == 0.01
     monkeypatch.setattr("sys.argv", ["main.py", "--min-separation", "0.125"])
     assert main.parse_args().min_separation == 0.125
 

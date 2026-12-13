@@ -15,23 +15,27 @@ Select either image to view it at full resolution.
 The executable built from `main.py` accepts the same [command-line options](#parameters). Run the sample in PowerShell from the repository root.
 
 ```powershell
-.\AnnotationCleaner\AnnotationCleaner.exe --input ".\tests\data\AnnotationCleaner_CurveLoops4.json" --output ".\sample4-grid.json"
-.\AnnotationCleaner\AnnotationCleaner.exe --help
+.\Annotation_cleaner\AnnotationCleaner.exe --input ".\tests\data\AnnotationCleaner_CurveLoops4.json" --output ".\sample4-grid.json"
+.\Annotation_cleaner\AnnotationCleaner.exe --help
 ```
 
 Both file flags are optional. With no arguments, the cleaner reads `AnnotationCleaner_CurveLoops.json` and writes `output.json` in the current working directory. Relative paths also start from that directory. An existing output file will be overwritten.
 
-### Build with PyInstaller
+### Publish a Windows release
 
-Run these commands from the repository root on Windows.
+Build the application manually on Windows and put the complete bundle in `Annotation_cleaner/`. Include `AnnotationCleaner.exe`, `mimalloc.dll`, `mimalloc-redirect.dll`, and the entire `_internal/` directory, including its `.pyd` files. CI publishes the files committed to this directory, so rebuild it whenever the source changes.
 
-```powershell
-python -m pip install -r requirements.txt pyinstaller
-python -m PyInstaller --onedir --clean --name AnnotationCleaner main.py
-.\dist\AnnotationCleaner\AnnotationCleaner.exe --help
+Push to `main` or `Windows` with `[release]` anywhere in the **last commit message**. For example, on `main`, stage any source changes along with the bundle.
+
+```bash
+git add -A -- Annotation_cleaner/
+git commit -m "Update Windows bundle [release]"
+git push origin main
 ```
 
-Distribute the entire `dist\AnnotationCleaner` folder, including `_internal` and the DLLs. The [single-file build instructions](windows_executable.md) cover the `--onefile` option.
+The [release workflow](.github/workflows/ci.yml) skips unmarked pushes. When merging a pull request, include the marker in the final merge or squash commit. Pull requests, tags and manual runs do not trigger releases.
+
+GitHub Actions runs pytest on Linux and Windows and checks the committed executable against sample 4. If all checks pass, it creates a tag on the pushed commit and publishes a ZIP under **Releases**. The version is `v1.0.<workflow run number>`, so numbers may skip. For run 42, download `AnnotationCleaner-v1.0.42-windows-x64.zip`, extract the whole folder, and run `Annotation_cleaner\AnnotationCleaner.exe`.
 
 ## Grid placement (default)
 
@@ -42,7 +46,7 @@ python3 main.py --input tests/data/AnnotationCleaner_CurveLoops4.json --output s
 ```
 
 - The grid uses the rotated bounding widths and heights of valid labels. On each axis it tries common dimensions (25th, 50th, 75th and 90th percentiles) and picks the one minimizing average occupied span before clearance is added. Complete rows and columns are centered with equal leftover margins.
-- Both optimizers calculate the minimum gap as `--min-separation × min(unit width, unit height)`. For a 4 × 2 unit, the default `0.05` gives 0.1 drawing units of clearance between labels and from fixed geometry. The grid pitch is then 4.1 × 2.1. Set `0` to allow contact or `0.10` for 10% clearance. Existing command lines that specified a distance now supply a fraction.
+- Both optimizers calculate the minimum gap as `--min-separation × min(unit width, unit height)`. For a 4 × 2 unit, `--min-separation 0.05` gives 0.1 drawing units of clearance between labels and from fixed geometry. The grid pitch is then 4.1 × 2.1. Set `0` to allow contact or `0.10` for 10% clearance. Existing command lines that specified a distance now supply a fraction.
 - A label may occupy several cells. Its mask covers the rotated footprint with half the clearance on each side. Whole polygons are checked against fixed geometry and drawing bounds. The optimizer accounts for offsets between the origin and the center of the rotated bounding box.
 - SciPy's mixed-integer solver assigns labels across the entire drawing. It first maximizes the number placed, then minimizes the number of labels whose connections cross pipes, then minimizes total squared displacement. Moving a label whose input footprint clears fixed geometry and drawing bounds adds a penalty equal to the square of the shorter cell dimension. Labels are sorted by `(ElementId, SegmentIndex)` for reproducible input ordering.
 - Automatic search starts at four times the median longest side, clamped to 2–25 drawing units. If the initial radius is below 25 and a complete crossing-free layout fails, the grid expands that radius once by 75%, capped at 25. An explicit `--max-search-radius` disables expansion. All distances are measured from the input origin.
@@ -104,7 +108,7 @@ def get_movable_polygon(mov, position):
 | `--input` | `AnnotationCleaner_CurveLoops.json` | Path to the input JSON file |
 | `--output` | `output.json` | Path to the cleaned annotations JSON file |
 | `--optimizer` | grid | Greedy search or joint grid assignment |
-| `--min-separation` | 0.05 | Minimum gap as a fraction of the shorter grid unit side (5% by default) |
+| `--min-separation` | 0.01 | Minimum gap as a fraction of the shorter grid unit side (1% by default) |
 | `--search-step` | auto | Step size for greedy placement only |
 | `--max-search-radius` | auto | Maximum search distance from target |
 | `--debug` | off | Save `plots/<input-stem>_before.png` and `plots/<input-stem>_after.png` |

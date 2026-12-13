@@ -129,7 +129,10 @@ def test_infeasible_radius_preserves_failed_target_without_blocking_a_winner():
 def test_sample4_placements_clear_all_geometry_and_preserve_rotation():
     path = Path(__file__).parent / "data" / "AnnotationCleaner_CurveLoops4.json"
     movables, fixed, bounds = load_problem_data(path)
-    run = run_optimization_core(movables, fixed, bounds, optimizer="grid")
+    separation = 0.05
+    run = run_optimization_core(
+        movables, fixed, bounds, optimizer="grid", min_separation=separation
+    )
     assert run["num_overlaps"] == 0
     out = run["output_data"]
     assert len(out) == 638
@@ -150,7 +153,7 @@ def test_sample4_placements_clear_all_geometry_and_preserve_rotation():
         for item in items
     ]
     # This fixture's unpadded grid unit is 2.012111... on both axes.
-    gap = 0.05 * 2.012111111111
+    gap = separation * 2.012111111111
     left, right = sh.STRtree(shapes).query(
         shapes[: len(out)], predicate="dwithin", distance=gap - 1e-8
     )

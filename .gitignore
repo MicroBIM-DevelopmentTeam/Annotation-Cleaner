@@ -1,6 +1,8 @@
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]
+# The manually packaged Windows application needs its native Python modules.
+!/Annotation_cleaner/_internal/**/*.pyd
 *$py.class
 
 # C extensions

@@ -1,0 +1,89 @@
+name: CI and Windows release
+
+on:
+  push:
+    branches: [main, Windows]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test on ${{ matrix.os }}
+    if: github.event.deleted == false && contains(github.event.head_commit.message, '[release]')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    env:
+      MPLBACKEND: Agg
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          # SciPy 1.11.1 has no Python 3.12 Windows wheel.
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Run tests
+        run: python -m pytest -q
+
+      - name: Test the committed Windows bundle on sample 4
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          foreach ($file in 'AnnotationCleaner.exe', 'mimalloc.dll', 'mimalloc-redirect.dll') {
+            if (-not (Test-Path -LiteralPath "Annotation_cleaner/$file" -PathType Leaf)) {
+              throw "Missing Annotation_cleaner/$file"
+            }
+          }
+          if (-not (Get-ChildItem Annotation_cleaner/_internal -Recurse -File -Filter '*.pyd')) {
+            throw 'Missing native Python modules in Annotation_cleaner/_internal'
+          }
+          $sample = 'AnnotationCleaner_CurveLoops4'
+          .\Annotation_cleaner\AnnotationCleaner.exe --input "tests/data/$sample.json" --output smoke.json --debug
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $labels = Get-Content -Raw smoke.json | ConvertFrom-Json
+          $solved = @($labels | Where-Object state -eq 'solved')
+          if ($labels.Count -ne 638 -or $solved.Count -ne 633) {
+            throw 'Unexpected placement results for sample 4'
+          }
+          foreach ($stage in 'before', 'after') {
+            if ((Get-Item "plots/${sample}_$stage.png").Length -eq 0) {
+              throw "Empty $stage plot"
+            }
+          }
+
+  release:
+    name: Publish GitHub Release
+    needs: test
+    if: needs.test.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Publish the complete Windows bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="v1.0.${GITHUB_RUN_NUMBER}"
+          asset="AnnotationCleaner-${version}-windows-x64.zip"
+          git archive --format=zip --output="$asset" "$GITHUB_SHA" -- Annotation_cleaner/
+          gh release create "$version" "$asset" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "AnnotationCleaner $version" --generate-notes
