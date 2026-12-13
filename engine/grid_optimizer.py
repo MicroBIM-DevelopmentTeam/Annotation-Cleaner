@@ -13,8 +13,8 @@ from .pipe_visibility import PipeVisibility
 from .polygon_utils import translate_polygon
 
 
-def _unit_size(sizes, gap):
-    """Pick common side lengths with low average waste, allowing multiples."""
+def _unit_size(sizes):
+    """Choose the unpadded unit before applying any relative clearance."""
 
     def side(lengths):
         # Don't let a single very small outlier determine grid resolution.
@@ -23,12 +23,35 @@ def _unit_size(sizes, gap):
         )
 
         def waste(unit):
-            spans = np.ceil((lengths + gap) / (unit + gap) - 1e-9)
-            return np.mean(spans) * (unit + gap)
+            spans = np.ceil(lengths / unit - 1e-9)
+            return np.mean(spans) * unit
 
         return min(options, key=waste)
 
     return np.array([side(lengths) for lengths in sizes.T])
+
+
+def grid_geometry(movables, separation_fraction):
+    """Return rotated hulls, the unpadded unit and a uniform gap in drawing units."""
+    if not np.isfinite(separation_fraction) or separation_fraction < 0:
+        raise ValueError("Separation fraction must be finite and nonnegative.")
+
+    hulls = {}
+    for i, mov in enumerate(movables):
+        hull = get_movable_polygon(mov, (0, 0))
+        if hull is not None and not hull.is_empty and hull.area > 1e-10:
+            hulls[i] = hull
+    if not hulls:
+        return hulls, np.zeros(2), 0.0
+
+    sizes = np.array([np.subtract(p.bounds[2:], p.bounds[:2]) for p in hulls.values()])
+    unit = _unit_size(sizes)
+    gap = float(unit.min() * separation_fraction)
+    print(
+        f"  Grid unit {unit[0]:.4f} x {unit[1]:.4f}, "
+        f"gap {gap:.6g} ({100 * separation_fraction:g}% of the shorter side)"
+    )
+    return hulls, unit, gap
 
 
 @dataclass
@@ -192,34 +215,24 @@ def _assign(choices, originals, valid, gap, *, allow_missing, target_crossings=N
     return selected, np.flatnonzero(solution.x[kept] > 0.5)
 
 
-def grid_optimize_region(movables, fixed, region, gap, radius=None, *, visibility=None):
+def grid_optimize_region(
+    movables, fixed, region, separation_fraction, radius=None, *, visibility=None
+):
     """Return flattened origins, original targets and indices without a valid placement."""
-    if (
-        not np.isfinite(gap)
-        or gap < 0
-        or (radius is not None and (not np.isfinite(radius) or radius < 0))
-    ):
-        raise ValueError("Grid clearance and radius must be finite and nonnegative.")
+    if radius is not None and (not np.isfinite(radius) or radius < 0):
+        raise ValueError("Grid radius must be finite and nonnegative.")
     targets = np.array([m["target"] for m in movables], dtype=float).reshape(-1, 2)
     result = targets.copy()
     order = sorted(
         range(len(movables)),
         key=lambda i: (movables[i]["ElementId"], movables[i]["SegmentIndex"]),
     )
-    hulls = {}
-    for i in order:
-        hull = get_movable_polygon(movables[i], (0, 0))
-        if hull is not None and not hull.is_empty and hull.area > 1e-10:
-            hulls[i] = hull
+    hulls, unit, gap = grid_geometry(movables, separation_fraction)
     if not hulls:
         return result.ravel(), targets.ravel(), set(range(len(movables)))
 
-    sizes = np.array([np.subtract(p.bounds[2:], p.bounds[:2]) for p in hulls.values()])
-    unit = _unit_size(sizes, gap)
     grid = Grid.centered(region.bounds, unit, gap)
-    print(
-        f"  Grid {grid.shape[0]} x {grid.shape[1]}, unit {unit[0]:.4f} x {unit[1]:.4f}, gap {gap}"
-    )
+    print(f"  Grid {grid.shape[0]} x {grid.shape[1]}")
     if visibility is None:
         visibility = PipeVisibility(movables, fixed)
     obstacles = visibility.outlines.copy()
@@ -232,7 +245,7 @@ def grid_optimize_region(movables, fixed, region, gap, radius=None, *, visibilit
             obstacles.append(sh.MultiPoint(vertices).convex_hull)
     obstacles = sh.STRtree(obstacles)
     sh.prepare(region)
-    original_indices = list(hulls)
+    original_indices = [i for i in order if i in hulls]
     originals = np.array(
         [get_movable_polygon(movables[i], targets[i]) for i in original_indices]
     )

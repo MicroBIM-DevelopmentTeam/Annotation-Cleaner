@@ -2,11 +2,12 @@
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 
 from engine.json_helper import load_problem_data
-from engine.pipeline import DEFAULT_OPTIMIZER, run_optimization_core
+from engine.pipeline import DEFAULT_MIN_SEPARATION, DEFAULT_OPTIMIZER, run_optimization_core
 
 
 def parse_args():
@@ -27,8 +28,9 @@ def parse_args():
     op = p.add_argument_group("Placement")
     op.add_argument("--optimizer", choices=("greedy", "grid"), default=DEFAULT_OPTIMIZER,
                     help="Choose greedy search or joint grid placement.")
-    op.add_argument("--min-separation", type=float, default=0.01,
-                    help="Minimum gap between objects (and between object and fixed obstacles).")
+    op.add_argument("--min-separation", type=float, default=DEFAULT_MIN_SEPARATION,
+                    help="Minimum gap between labels and from fixed obstacles as a fraction "
+                         "of the shorter grid unit side (0.05 means 5%%).")
     op.add_argument("--search-step", type=float, default=None,
                     help="Greedy search step. Grid mode derives cell sizes from the rotated outlines.")
     op.add_argument("--max-search-radius", type=float, default=None,
@@ -38,8 +40,10 @@ def parse_args():
     args = p.parse_args()
     if args.optimizer == "grid" and args.search_step is not None:
         p.error("--search-step applies only to --optimizer greedy")
-    if args.min_separation < 0 or (args.max_search_radius is not None and args.max_search_radius < 0):
-        p.error("separation and search radius must be nonnegative")
+    if not math.isfinite(args.min_separation) or args.min_separation < 0:
+        p.error("--min-separation must be a finite nonnegative fraction")
+    if args.max_search_radius is not None and args.max_search_radius < 0:
+        p.error("search radius must be nonnegative")
     return args
 
 

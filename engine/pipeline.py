@@ -6,28 +6,34 @@ import numpy as np
 from shapely.geometry import box
 
 from .greedy_optimizer import get_movable_polygon, greedy_optimize_region
-from .grid_optimizer import grid_optimize_region
+from .grid_optimizer import grid_geometry, grid_optimize_region
 from .json_helper import build_output_data
 from .pipe_visibility import PipeVisibility
 from .verification import verify_overlaps_shapely
 
 DEFAULT_OPTIMIZER = "grid"
+DEFAULT_MIN_SEPARATION = 0.01
 
 
 def run_optimization_core(
     movables,
     fixed_obstacles,
     placement_bounds,
-    min_separation=0.01,
+    min_separation=DEFAULT_MIN_SEPARATION,
     search_step=None,
     max_search_radius=None,
     debug=False,
     optimizer=DEFAULT_OPTIMIZER,
     plot_prefix="",
 ):
-    """Place all labels together, always measuring travel from their input origins."""
+    """Place labels with min_separation expressed as a fraction of the shorter unit side."""
     if optimizer not in ("greedy", "grid"):
         raise ValueError(f"Unknown optimizer: {optimizer}")
+
+    if debug and movables:
+        from utiles.plotting import plot_before
+
+        plot_before(movables, fixed_obstacles, placement_bounds, plot_prefix=plot_prefix)
 
     start = time.perf_counter()
     (xmin, xmax), (ymin, ymax) = placement_bounds
@@ -50,6 +56,7 @@ def run_optimization_core(
             visibility=visibility,
         )
     elif movables:
+        _, _, gap = grid_geometry(movables, min_separation)
         dims = np.array([np.ptp(m["verts"], axis=0) for m in movables])
         if search_step is None:
             search_step = float(np.clip(dims.min() * 0.2, 0.05, 2.0))
@@ -59,7 +66,7 @@ def run_optimization_core(
             movables,
             fixed_obstacles,
             region_boundary=list(drawing.exterior.coords),
-            min_separation=min_separation,
+            min_separation=gap,
             search_step=search_step,
             max_search_radius=max_search_radius,
             visibility=visibility,
@@ -86,9 +93,9 @@ def run_optimization_core(
     elapsed = time.perf_counter() - start
     distances = np.linalg.norm((result - original).reshape(-1, 2), axis=1)
     if debug and movables:
-        from utiles.plotting import plot_result
+        from utiles.plotting import plot_after
 
-        plot_result(
+        plot_after(
             result,
             original,
             movables,

@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pytest
 import shapely as sh
 
 from engine.grid_optimizer import Grid, grid_optimize_region
@@ -27,6 +28,42 @@ def test_rectangular_grid_has_equal_partial_edges_and_clearance():
     grid = Grid.centered((0, 0, 6.4, 1), (2, 1), 0.2)
     positions, _ = grid.candidates(sh.box(-1, -0.5, 1, 0.5), np.zeros(2), 0.2, 10)
     np.testing.assert_allclose(positions, [[1, 0.5], [3.2, 0.5], [5.4, 0.5]])
+
+
+@pytest.mark.parametrize("scale", [0.1, 1, 10])
+def test_relative_clearance_scales_with_shorter_grid_side(scale):
+    # Two 4 x 2 labels must occupy adjacent cells with a 5% gap of 0.1.
+    labels = [
+        label(i, (4 * scale, 0), width=4 * scale, height=2 * scale) for i in (1, 2)
+    ]
+    result, _, missing = grid_optimize_region(
+        labels, [], sh.box(0, 0, 8.1 * scale, 2 * scale), 0.05, radius=5 * scale
+    )
+    assert not missing
+    np.testing.assert_allclose(sorted(result[::2] / scale), [2, 6.1])
+
+
+@pytest.mark.parametrize("optimizer", ["grid", "greedy"])
+def test_relative_clearance_from_fixed_geometry(optimizer):
+    # A 0.075 gap is enough at 2% of 2 units but too small at 5%.
+    mov = label(1, (4.075, 2), width=4, height=2)
+    mov.update(origin_z=0, ElementType="Tag")
+    fixed = dict(label(2, (1, 2), width=2, height=2), center=[1, 2])
+    for fraction, should_move in [(0.02, False), (0.05, True)]:
+        run = run_optimization_core(
+            [mov],
+            [fixed],
+            ((0, 12), (0, 4)),
+            min_separation=fraction,
+            optimizer=optimizer,
+            search_step=0.5,
+            max_search_radius=6,
+        )
+        placed = run["output_data"][0]
+        assert placed["state"] == "solved"
+        x = placed["Origin"]["X"]
+        assert (x > 4.075) == should_move
+        assert x - 4 >= fraction * 2 - 1e-9
 
 
 def test_masks_reserve_multiple_units_and_skip_empty_rotated_corners():
@@ -112,7 +149,9 @@ def test_sample4_placements_clear_all_geometry_and_preserve_rotation():
         sh.MultiPoint([(p["X"], p["Y"]) for p in item["Vertices"]]).convex_hull
         for item in items
     ]
+    # This fixture's unpadded grid unit is 2.012111... on both axes.
+    gap = 0.05 * 2.012111111111
     left, right = sh.STRtree(shapes).query(
-        shapes[: len(out)], predicate="dwithin", distance=0.01 - 1e-8
+        shapes[: len(out)], predicate="dwithin", distance=gap - 1e-8
     )
     assert all(i == j or out[i]["state"] == "not_solved" for i, j in zip(left, right))

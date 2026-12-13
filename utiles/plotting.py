@@ -11,29 +11,8 @@ from engine.polygon_utils import get_convex_hull_vertices, translate_polygon, un
 from .plot_paths import plot_path
 
 
-def plot_result(
-    xvec, xvec_initial, movables, fixed_obstacles, placement_bounds,
-    overlapping_indices=None, plot_prefix="", elapsed=None,
-):
-    """
-    Plot the optimization results showing before and after states in separate files.
-
-    Args:
-        xvec: Optimized positions vector
-        xvec_initial: Initial positions vector (original targets)
-        movables: List of movable object dictionaries
-        fixed_obstacles: Fixed geometry shared by the before and after plots.
-        placement_bounds: Tuple of ((xmin, xmax), (ymin, ymax))
-    """
-    pts = unpack_xy(xvec)
-
-    # Get initial positions
-    if xvec_initial is not None:
-        pts_initial = unpack_xy(xvec_initial)
-    else:
-        pts_initial = pts  # fallback if no initial provided
-
-    # =============== BEFORE PLOT ===============
+def plot_before(movables, fixed_obstacles, placement_bounds, plot_prefix=""):
+    """Save the input drawing before placement begins."""
     fig1, ax1 = plt.subplots(1, 1, figsize=(10, 8))
     ax1.set_aspect("equal")
     ax1.set_xlim(placement_bounds[0])
@@ -63,7 +42,8 @@ def plot_result(
             ax1.plot(poly_hull[:, 0], poly_hull[:, 1], "darkred", linewidth=0.25)
 
     # plot movables at INITIAL positions
-    for i, p in enumerate(pts_initial):
+    for i, movable in enumerate(movables):
+        p = movable["target"]
         poly = translate_polygon(movables[i]["verts"], p, movables[i]["RotationAngle"])
         poly_hull = get_convex_hull_vertices(poly, closed=True)
         polygon_patch = Polygon(
@@ -78,9 +58,7 @@ def plot_result(
         ax1.add_patch(polygon_patch)
         ax1.plot(poly_hull[:, 0], poly_hull[:, 1], "darkblue", linewidth=0.25)
 
-        # Show ORIGINAL target point (from pts_initial, NOT movables[i]["target"] which is modified)
-        # In the "before" state, objects are at their original target positions
-        t = pts_initial[i]  # FIXED: Use original position, not modified target
+        t = p
         hull_verts_calc = get_convex_hull_vertices(poly, closed=False)
         if len(hull_verts_calc) > 0:
             centroid = np.mean(hull_verts_calc, axis=0)
@@ -99,7 +77,14 @@ def plot_result(
     plt.close(fig1)
     print(f"Saved {plot_prefix}before.png")
 
-    # =============== AFTER PLOT ===============
+
+def plot_after(
+    xvec, xvec_initial, movables, fixed_obstacles, placement_bounds,
+    overlapping_indices=None, plot_prefix="", elapsed=None,
+):
+    """Save the optimized drawing and its summary."""
+    pts = unpack_xy(xvec)
+    pts_initial = unpack_xy(xvec_initial)
     fig2, ax2 = plt.subplots(1, 1, figsize=(10, 8))
     ax2.set_aspect("equal")
     ax2.set_xlim(placement_bounds[0])

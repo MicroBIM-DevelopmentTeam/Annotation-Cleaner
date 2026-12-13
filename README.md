@@ -10,7 +10,8 @@ Run the sample from the repository root.
 python3 main.py --input tests/data/AnnotationCleaner_CurveLoops4.json --output sample4-grid.json
 ```
 
-- The grid uses the rotated bounding widths and heights of valid labels. On each axis it tries common dimensions (25th, 50th, 75th and 90th percentiles) and picks the one minimizing average occupied span. The pitch is the chosen dimension plus `--min-separation`. Complete rows and columns are centered with equal leftover margins.
+- The grid uses the rotated bounding widths and heights of valid labels. On each axis it tries common dimensions (25th, 50th, 75th and 90th percentiles) and picks the one minimizing average occupied span before clearance is added. Complete rows and columns are centered with equal leftover margins.
+- Both optimizers calculate the minimum gap as `--min-separation × min(unit width, unit height)`. For a 4 × 2 unit, the default `0.05` gives 0.1 drawing units of clearance between labels and from fixed geometry. The grid pitch is then 4.1 × 2.1. Set `0` to allow contact or `0.10` for 10% clearance. Existing command lines that specified a distance now supply a fraction.
 - A label may occupy several cells. Its mask covers the rotated footprint with half the clearance on each side. Whole polygons are checked against fixed geometry and drawing bounds. The optimizer accounts for offsets between the origin and the center of the rotated bounding box.
 - SciPy's mixed-integer solver assigns labels across the entire drawing. It first maximizes the number placed, then minimizes the number of labels whose connections cross pipes, then minimizes total squared displacement. Moving a label whose input footprint clears fixed geometry and drawing bounds adds a penalty equal to the square of the shorter cell dimension. Labels are sorted by `(ElementId, SegmentIndex)` for reproducible input ordering.
 - Automatic search starts at four times the median longest side, clamped to 2–25 drawing units. If the initial radius is below 25 and a complete crossing-free layout fails, the grid expands that radius once by 75%, capped at 25. An explicit `--max-search-radius` disables expansion. All distances are measured from the input origin.
@@ -70,7 +71,7 @@ def get_movable_polygon(mov, position):
 | Parameter | Default | Description |
 |-----------|---------|-------------|
 | `--optimizer` | grid | Greedy search or joint grid assignment |
-| `--min-separation` | 0.01 | Minimum gap between objects |
+| `--min-separation` | 0.05 | Minimum gap as a fraction of the shorter grid unit side (5% by default) |
 | `--search-step` | auto | Step size for greedy placement only |
 | `--max-search-radius` | auto | Maximum search distance from target |
 | `--debug` | off | Save `plots/<input-stem>_before.png` and `plots/<input-stem>_after.png` |
@@ -85,7 +86,7 @@ python3 main.py --input tests/data/AnnotationCleaner_CurveLoops.json --output ou
 python3 main.py --help
 ```
 
-Install test dependencies with `python3 -m pip install -r requirements-dev.txt` and run `python3 -m pytest`.
+Install project dependencies with `python3 -m pip install -r requirements.txt` and run `python3 -m pytest`.
 
 For the full debug regression, select **Run All Annotation Regressions (Debug Plots)** in VS Code or run `python3 -m pytest -v -s tests/regression.py`. This separate, slower suite runs every JSON file in `tests/data/` through the CLI with `--debug`. It checks for overlaps, verifies the output labels, and saves both plots per sample in `plots/`. Each case uses a temporary output directory so the project's `output.json` stays untouched.
 
