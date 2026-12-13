@@ -2,6 +2,37 @@
 
 The cleaner places movable annotation polygons around fixed geometry. It preserves each text's rotation and reports unresolved placements in the output JSON.
 
+## Sample results
+
+Select either image to view it at full resolution.
+
+| Before cleaning | After cleaning |
+|:---:|:---:|
+| [![Original annotation positions](docs/AnnotationCleaner_CurveLoops_before.png)](docs/AnnotationCleaner_CurveLoops_before.png) | [![Optimized annotation positions](docs/AnnotationCleaner_CurveLoops_after.png)](docs/AnnotationCleaner_CurveLoops_after.png) |
+
+## Windows executable
+
+The executable built from `main.py` accepts the same [command-line options](#parameters). Run the sample in PowerShell from the repository root.
+
+```powershell
+.\Annotation_cleaner\Annotation_cleaner.exe --input ".\tests\data\AnnotationCleaner_CurveLoops4.json" --output ".\sample4-grid.json"
+.\Annotation_cleaner\Annotation_cleaner.exe --help
+```
+
+Both file flags are optional. With no arguments, the cleaner reads `AnnotationCleaner_CurveLoops.json` and writes `output.json` in the current working directory. Relative paths also start from that directory. An existing output file will be overwritten.
+
+### Build with PyInstaller
+
+Run these commands from the repository root on Windows.
+
+```powershell
+python -m pip install -r requirements.txt pyinstaller
+python -m PyInstaller --onedir --clean --name Annotation_cleaner main.py
+.\dist\Annotation_cleaner\Annotation_cleaner.exe --help
+```
+
+Distribute the entire `dist\Annotation_cleaner` folder, including `_internal` and the DLLs. The [single-file build instructions](windows_executable.md) cover the `--onefile` option.
+
 ## Grid placement (default)
 
 Run the sample from the repository root.
@@ -70,6 +101,8 @@ def get_movable_polygon(mov, position):
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
+| `--input` | `AnnotationCleaner_CurveLoops.json` | Path to the input JSON file |
+| `--output` | `output.json` | Path to the cleaned annotations JSON file |
 | `--optimizer` | grid | Greedy search or joint grid assignment |
 | `--min-separation` | 0.05 | Minimum gap as a fraction of the shorter grid unit side (5% by default) |
 | `--search-step` | auto | Step size for greedy placement only |
