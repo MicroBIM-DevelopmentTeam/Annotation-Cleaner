@@ -2,8 +2,8 @@ $ErrorActionPreference = 'Stop'
 
 $project = $PSScriptRoot
 $mimalloc = Join-Path $project 'mimalloc'
-$app = Join-Path $project 'dist\Annotation_cleaner'
-$exe = Join-Path $app 'Annotation_cleaner.exe'
+$app = Join-Path $project 'dist\AnnotationCleaner'
+$exe = Join-Path $app 'AnnotationCleaner.exe'
 
 foreach ($name in @('mimalloc.dll', 'mimalloc-redirect.dll', 'minject.exe')) {
     if (-not (Test-Path -LiteralPath (Join-Path $mimalloc $name))) {
@@ -13,7 +13,7 @@ foreach ($name in @('mimalloc.dll', 'mimalloc-redirect.dll', 'minject.exe')) {
 
 Push-Location $project
 try {
-    python -m PyInstaller --clean --noconfirm Annotation_cleaner.spec
+    python -m PyInstaller --clean --noconfirm AnnotationCleaner.spec
     if ($LASTEXITCODE -ne 0) { throw 'PyInstaller build failed' }
 
     Copy-Item -LiteralPath (Join-Path $mimalloc 'mimalloc.dll') -Destination $app -Force
@@ -29,7 +29,7 @@ try {
         throw 'mimalloc imports could not be verified'
     }
 
-    Remove-Item -LiteralPath (Join-Path $app 'Annotation_cleaner-mi.exe') -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (Join-Path $app 'AnnotationCleaner-mi.exe') -ErrorAction SilentlyContinue
 
     Write-Output "Built $exe with mimalloc imports. Distribute the entire $app directory."
 }

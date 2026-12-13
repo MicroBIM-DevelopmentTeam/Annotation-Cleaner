@@ -15,8 +15,8 @@ Select either image to view it at full resolution.
 The executable built from `main.py` accepts the same [command-line options](#parameters). Run the sample in PowerShell from the repository root.
 
 ```powershell
-.\Annotation_cleaner\Annotation_cleaner.exe --input ".\tests\data\AnnotationCleaner_CurveLoops4.json" --output ".\sample4-grid.json"
-.\Annotation_cleaner\Annotation_cleaner.exe --help
+.\AnnotationCleaner\AnnotationCleaner.exe --input ".\tests\data\AnnotationCleaner_CurveLoops4.json" --output ".\sample4-grid.json"
+.\AnnotationCleaner\AnnotationCleaner.exe --help
 ```
 
 Both file flags are optional. With no arguments, the cleaner reads `AnnotationCleaner_CurveLoops.json` and writes `output.json` in the current working directory. Relative paths also start from that directory. An existing output file will be overwritten.
@@ -27,11 +27,11 @@ Run these commands from the repository root on Windows.
 
 ```powershell
 python -m pip install -r requirements.txt pyinstaller
-python -m PyInstaller --onedir --clean --name Annotation_cleaner main.py
-.\dist\Annotation_cleaner\Annotation_cleaner.exe --help
+python -m PyInstaller --onedir --clean --name AnnotationCleaner main.py
+.\dist\AnnotationCleaner\AnnotationCleaner.exe --help
 ```
 
-Distribute the entire `dist\Annotation_cleaner` folder, including `_internal` and the DLLs. The [single-file build instructions](windows_executable.md) cover the `--onefile` option.
+Distribute the entire `dist\AnnotationCleaner` folder, including `_internal` and the DLLs. The [single-file build instructions](windows_executable.md) cover the `--onefile` option.
 
 ## Grid placement (default)
 
