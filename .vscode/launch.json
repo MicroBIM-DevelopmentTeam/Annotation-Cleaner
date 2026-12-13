@@ -10,9 +10,8 @@
             "request": "launch",
             "program": "main.py",
             "args": [
-                "--input", "tests/data/AnnotationCleaner_CurveLoops2.json",
+                "--input", "tests/data/AnnotationCleaner_CurveLoops.json",
                 "--debug",
-                "--allow-overlaps"
             ],
             "console": "integratedTerminal",
             "justMyCode": false

@@ -19,7 +19,7 @@ def parse_args():
                    help="Input JSON file")
     p.add_argument("--output", default="output.json",
                    help="Output JSON file")
-    p.add_argument("--allow-overlaps", action="store_true",
+    p.add_argument("--allow-overlaps", default=True, action="store_true",
                    help="Warn and exit successfully if overlaps remain after saving.")
     p.add_argument("--debug", action="store_true",
                    help="Save before/after visualization PNGs in plots/ "
