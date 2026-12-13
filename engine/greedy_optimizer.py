@@ -7,19 +7,17 @@ Instead of resolving overlaps pair-by-pair (which can cycle), this approach:
 3. Places each movable at the nearest valid position to its target
 4. Once placed, that space is marked as occupied
 
-This guarantees 0 overlaps by construction.
+Unplaced objects retain their targets for final overlap verification.
 """
 
 import numpy as np
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import shapely as _shp
-from shapely.geometry import Polygon as ShapelyPolygon, Point, box
-from shapely.strtree import STRtree
+from shapely.geometry import Polygon as ShapelyPolygon, Point
 from scipy.spatial import cKDTree
-from polygon_utils import (
+from .polygon_utils import (
     translate_polygon,
     get_convex_hull_vertices,
-    get_precomputed_geometry,
 )
 
 
@@ -41,21 +39,21 @@ def _vec_contains(geom, xs, ys):
 def create_obstacle_union(fixed_obstacles, buffer=0.0):
     """
     Create a union of all fixed obstacle polygons.
-    
+
     Args:
         fixed_obstacles: List of fixed obstacle dictionaries
         buffer: Optional buffer around obstacles
-        
+
     Returns:
         Shapely geometry representing all obstacles
     """
     from shapely.ops import unary_union
-    
+
     obstacle_polys = []
     for obs in fixed_obstacles:
         if obs.get("center") is None:
             continue
-        
+
         verts = translate_polygon(obs["verts"], obs["center"], obs.get("RotationAngle", 0.0))
         try:
             poly = ShapelyPolygon(verts)
@@ -66,85 +64,11 @@ def create_obstacle_union(fixed_obstacles, buffer=0.0):
             obstacle_polys.append(poly)
         except:
             continue
-    
+
     if len(obstacle_polys) == 0:
         return ShapelyPolygon()  # Empty
-    
+
     return unary_union(obstacle_polys)
-
-
-def get_movable_local_center(mov):
-    """
-    Get the geometric center of movable vertices in local coordinates.
-    
-    Args:
-        mov: Movable object dictionary with 'verts'
-        
-    Returns:
-        numpy array (x, y) of local center
-    """
-    verts = np.array(mov["verts"])
-    return verts.mean(axis=0)
-
-
-def get_movable_world_center(mov, position):
-    """
-    Get the geometric center of a movable placed at a given position.
-    
-    Note: 'position' is where the local origin is placed.
-    The actual geometric center may be offset from this.
-    
-    Args:
-        mov: Movable object dictionary
-        position: (x, y) where local origin is placed
-        
-    Returns:
-        numpy array (x, y) of world center
-    """
-    local_center = get_movable_local_center(mov)
-    rotation = mov.get("RotationAngle", 0.0)
-
-    # Rotate local center
-    if rotation != 0:
-        cos_r = np.cos(rotation)
-        sin_r = np.sin(rotation)
-        rotated_center = np.array([
-            local_center[0] * cos_r - local_center[1] * sin_r,
-            local_center[0] * sin_r + local_center[1] * cos_r
-        ])
-    else:
-        rotated_center = local_center
-
-    return np.array(position) + rotated_center
-
-
-def get_position_for_center(mov, desired_center):
-    """
-    Get the position (local origin placement) needed to put the 
-    geometric center at the desired location.
-    
-    Args:
-        mov: Movable object dictionary
-        desired_center: (x, y) where we want the geometric center to be
-        
-    Returns:
-        numpy array (x, y) position for local origin
-    """
-    local_center = get_movable_local_center(mov)
-    rotation = mov.get("RotationAngle", 0.0)
-
-    # Rotate local center
-    if rotation != 0:
-        cos_r = np.cos(rotation)
-        sin_r = np.sin(rotation)
-        rotated_center = np.array([
-            local_center[0] * cos_r - local_center[1] * sin_r,
-            local_center[0] * sin_r + local_center[1] * cos_r
-        ])
-    else:
-        rotated_center = local_center
-
-    return np.array(desired_center) - rotated_center
 
 
 def _precompute_hull(mov):
@@ -190,7 +114,7 @@ def get_movable_polygon(mov, position):
 def check_position_valid(mov, position, obstacle_union, placed_polys, region_poly, min_separation=0.3):
     """
     Check if a movable can be placed at a position without overlaps.
-    
+
     Args:
         mov: Movable object dictionary
         position: (x, y) position to check
@@ -198,7 +122,7 @@ def check_position_valid(mov, position, obstacle_union, placed_polys, region_pol
         placed_polys: List of already-placed movable polygons
         region_poly: Region boundary polygon (or None)
         min_separation: Minimum separation distance
-        
+
     Returns:
         True if position is valid, False otherwise
     """
@@ -206,13 +130,13 @@ def check_position_valid(mov, position, obstacle_union, placed_polys, region_pol
     mov_poly = get_movable_polygon(mov, position)
     if mov_poly is None:
         return False
-    
+
     # Buffer for minimum separation
     if min_separation > 0:
         mov_poly_buffered = mov_poly.buffer(min_separation / 2)
     else:
         mov_poly_buffered = mov_poly
-    
+
     # STRICT region boundary check - the ENTIRE movable must be inside the region
     if region_poly is not None:
         # Check if movable polygon is completely within the region
@@ -225,114 +149,17 @@ def check_position_valid(mov, position, obstacle_union, placed_polys, region_pol
                 # Allow if shrunk region is too small, but movable fits in original
                 if not region_poly.contains(mov_poly):
                     return False
-    
+
     # Check fixed obstacles
     if not obstacle_union.is_empty:
         if mov_poly_buffered.intersects(obstacle_union):
             return False
-    
+
     # Check already-placed movables (vectorized)
     if placed_polys and np.any(_shp.intersects(mov_poly_buffered, np.array(placed_polys))):
         return False
 
     return True
-
-
-def spiral_search(center, max_radius, step=0.5, region_poly=None):
-    """
-    Generate positions in an outward spiral pattern from center.
-    If region_poly is provided, only yield positions inside the region.
-
-    Args:
-        center: (x, y) starting position
-        max_radius: Maximum search radius
-        step: Distance between search positions
-        region_poly: Optional region polygon to constrain search
-
-    Yields:
-        (x, y) positions in spiral order
-    """
-    x, y = center
-
-    # First try center
-    if region_poly is None or region_poly.contains(Point(center)):
-        yield center
-
-    # Early radius cutoff: a ring beyond the farthest bounding-box corner
-    # cannot contain any region point, so stop there
-    if region_poly is not None:
-        minx, miny, maxx, maxy = region_poly.bounds
-        corners_x = np.array([minx, minx, maxx, maxx])
-        corners_y = np.array([miny, maxy, miny, maxy])
-        max_useful_radius = float(np.sqrt((corners_x - x) ** 2 + (corners_y - y) ** 2).max())
-    else:
-        max_useful_radius = max_radius
-
-    # Spiral outward
-    for radius in np.arange(step, max_radius, step):
-        # Early cutoff: ring is entirely beyond the region's bounding box
-        if region_poly is not None and radius > max_useful_radius:
-            break
-
-        # Vectorized angle generation for this ring
-        n_points = max(50, int(2 * np.pi * radius / step))
-        angles = np.linspace(0, 2 * np.pi, n_points, endpoint=False)
-        ring_x = x + radius * np.cos(angles)
-        ring_y = y + radius * np.sin(angles)
-
-        # Batch region containment using vectorized Path check
-        if region_poly is not None:
-            mask = _vec_contains(region_poly, ring_x, ring_y)
-            ring_x = ring_x[mask]
-            ring_y = ring_y[mask]
-
-        for px, py in zip(ring_x, ring_y):
-            yield (float(px), float(py))
-
-
-def grid_search(center, bounds, step=0.5, max_positions=1000, region_poly=None):
-    """
-    Generate positions sorted by distance from center within bounds.
-    If region_poly is provided, only return positions inside the region.
-
-    Args:
-        center: (x, y) target position
-        bounds: ((xmin, xmax), (ymin, ymax))
-        step: Grid spacing
-        max_positions: Maximum positions to return
-        region_poly: Optional region polygon to constrain search
-
-    Returns:
-        List of (x, y) positions sorted by distance from center
-    """
-    (xmin, xmax), (ymin, ymax) = bounds
-    cx, cy = center
-
-    # Vectorized grid generation
-    xs = np.arange(xmin, xmax, step)
-    ys = np.arange(ymin, ymax, step)
-    xx, yy = np.meshgrid(xs, ys)
-    pts_x = xx.ravel()
-    pts_y = yy.ravel()
-
-    if region_poly is not None and len(pts_x) > 0:
-        minx, miny, maxx, maxy = region_poly.bounds
-        bbox = (pts_x >= minx) & (pts_x <= maxx) & (pts_y >= miny) & (pts_y <= maxy)
-        pts_x, pts_y = pts_x[bbox], pts_y[bbox]
-        if len(pts_x) > 0:
-            mask = _vec_contains(region_poly, pts_x, pts_y)
-            pts_x, pts_y = pts_x[mask], pts_y[mask]
-
-    if len(pts_x) == 0:
-        return []
-
-    # Distance-sorted order using cKDTree
-    pts = np.column_stack([pts_x, pts_y])
-    k = min(max_positions, len(pts))
-    _, indices = cKDTree(pts).query(np.array([cx, cy]), k=k)
-    indices = np.atleast_1d(indices)
-
-    return [(float(pts[i, 0]), float(pts[i, 1])) for i in indices]
 
 
 def build_valid_slots(obstacle_union, region_poly, bounds, step, min_separation, max_object_radius=0.0):
@@ -589,151 +416,23 @@ def find_nearest_valid_position(mov, target, obstacle_union, placed_polys,
     return None
 
 
-def pull_movable_inside_region(mov, region_poly, min_margin=0.1):
-    """
-    If a movable's polygon extends outside its assigned region,
-    find the nearest position that places it completely inside.
-    
-    Args:
-        mov: Movable object dictionary
-        region_poly: Shapely polygon of the region
-        min_margin: Minimum margin from region boundary
-        
-    Returns:
-        New position (x, y) that keeps movable inside, or original if already inside
-    """
-    target = np.array(mov["target"])
-    mov_poly = get_movable_polygon(mov, target)
-    
-    if mov_poly is None:
-        return target
-    
-    # Check if already completely inside
-    if region_poly.contains(mov_poly):
-        return target
-    
-    # Need to move it inside - find the direction to push
-    # Strategy: move toward region centroid until completely inside
-    
-    region_centroid = np.array([region_poly.centroid.x, region_poly.centroid.y])
-    
-    # Binary search for the minimum distance to move
-    direction = region_centroid - target
-    dir_length = np.linalg.norm(direction)
-    
-    if dir_length < 1e-6:
-        # Target is at centroid, try different directions
-        for angle in np.linspace(0, 2 * np.pi, 16, endpoint=False):
-            test_dir = np.array([np.cos(angle), np.sin(angle)])
-            for dist in np.arange(0.5, 50, 0.5):
-                test_pos = target + test_dir * dist
-                test_poly = get_movable_polygon(mov, test_pos)
-                if test_poly and region_poly.contains(test_poly):
-                    return test_pos
-        return target  # Give up
-    
-    direction = direction / dir_length
-    
-    # Search along direction toward centroid
-    for dist in np.arange(0.1, dir_length + 20, 0.2):
-        test_pos = target + direction * dist
-        test_poly = get_movable_polygon(mov, test_pos)
-        
-        if test_poly is None:
-            continue
-            
-        if region_poly.contains(test_poly):
-            return test_pos
-    
-    # If moving toward centroid didn't work, try spiral search
-    for radius in np.arange(0.5, 50, 0.5):
-        n_points = max(8, int(2 * np.pi * radius / 0.5))
-        for i in range(n_points):
-            angle = 2 * np.pi * i / n_points
-            test_pos = target + radius * np.array([np.cos(angle), np.sin(angle)])
-            
-            if not region_poly.contains(Point(test_pos)):
-                continue
-                
-            test_poly = get_movable_polygon(mov, test_pos)
-            if test_poly and region_poly.contains(test_poly):
-                return test_pos
-    
-    # Last resort - return original
-    print(f"    Warning: Could not pull movable inside region")
-    return target
-
-
-def preprocess_movables_into_regions(movables_per_region, regions_info, min_margin=0.1):
-    """
-    Pre-processing step: Ensure all movables are completely inside their assigned regions.
-    
-    This fixes the issue where a movable's center is in Region A but its polygon
-    extends into Region B.
-    
-    Args:
-        movables_per_region: List of movable lists per region
-        regions_info: List of region dictionaries with 'shapely_polygon'
-        min_margin: Minimum margin from region boundary
-        
-    Returns:
-        Updated movables_per_region with adjusted target positions
-    """
-    print("  Pre-processing: Pulling movables inside their regions...")
-    
-    total_adjusted = 0
-    
-    for region_idx, (movables, region_info) in enumerate(zip(movables_per_region, regions_info)):
-        if len(movables) == 0:
-            continue
-            
-        region_poly = region_info.get("shapely_polygon")
-        if region_poly is None:
-            continue
-        
-        adjusted_count = 0
-        
-        for mov in movables:
-            original_target = np.array(mov["target"]).copy()
-            mov_poly = get_movable_polygon(mov, original_target)
-            
-            if mov_poly is None:
-                continue
-            
-            # Check if completely inside
-            if not region_poly.contains(mov_poly):
-                # Need to adjust
-                new_target = pull_movable_inside_region(mov, region_poly, min_margin)
-                
-                if not np.allclose(new_target, original_target):
-                    mov["target"] = new_target
-                    adjusted_count += 1
-        
-        if adjusted_count > 0:
-            print(f"    Region {region_idx}: Adjusted {adjusted_count} movables")
-            total_adjusted += adjusted_count
-    
-    print(f"  Pre-processing complete: {total_adjusted} movables adjusted")
-    return movables_per_region
-
-
 def pull_movables_into_region(movables, region_poly, min_margin=0.1):
     """
     Pre-processing step: Ensure all movables are fully inside their assigned region.
-    
+
     For movables whose polygon extends outside the region, find the NEAREST
     position that keeps them fully inside (minimum displacement).
-    
-    Strategy: 
+
+    Strategy:
     1. Find the part of the movable polygon that's OUTSIDE the region
     2. Use that to determine the push direction (from outside toward inside)
     3. Move until the ENTIRE polygon is inside
-    
+
     Args:
         movables: List of movable objects assigned to this region
         region_poly: Shapely polygon defining the region boundary
         min_margin: Minimum margin from region boundary
-        
+
     Returns:
         Number of movables that were adjusted
     """
@@ -769,40 +468,35 @@ def pull_movables_into_region(movables, region_poly, min_margin=0.1):
         # Check if movable is fully inside the region
         if region_poly.contains(mov_poly):
             continue  # Already inside, no adjustment needed
-        
+
         # Movable extends outside region - need to pull it in
         adjusted_count += 1
-        
+
         # Find the part of the polygon that's OUTSIDE the region
         try:
             outside_part = mov_poly.difference(region_poly)
             inside_part = mov_poly.intersection(region_poly)
         except:
             outside_part = None
-        
+
 
         # NO outside part
         if outside_part is None or outside_part.is_empty:
             continue
-        
+
 
         if inside_part is None or inside_part.is_empty:
-            direction = Point(mov['target'][0], mov['target'][1])   
+            direction = Point(mov['target'][0], mov['target'][1])
         else:
             direction = inside_part.centroid
 
         # Get centroid of the outside part
         outside_centroid = outside_part.centroid
-        # print(f"    Outside centroid: {outside_centroid}")
-        # print(f"    direction: {direction}")
-        # print(f"    Difference x: {direction.x - outside_centroid.x}")
-        # print(f"    Difference y: {direction.y - outside_centroid.y}")
-        # print(f"    Movable ElementId: {mov['ElementId']}")
-        
+
         # Direction: from outside centroid toward movable centroid (i.e., pull the outside part in)
         direction = np.array([direction.x - outside_centroid.x,
                               direction.y - outside_centroid.y])
-        
+
         dir_length = np.linalg.norm(direction)
         if dir_length < 1e-6:
             # Outside and inside centroids coincide - use direction toward region centroid
@@ -810,19 +504,13 @@ def pull_movables_into_region(movables, region_poly, min_margin=0.1):
             direction = np.array([region_centroid.x - target[0],
                                     region_centroid.y - target[1]])
             dir_length = np.linalg.norm(direction)
-    # else:
-    #     # Fallback: use direction toward region centroid
-    #     region_centroid = region_poly.centroid
-    #     direction = np.array([region_centroid.x - target[0],
-    #                             region_centroid.y - target[1]])
-    #     dir_length = np.linalg.norm(direction)
-        
+
         if dir_length < 1e-6:
             direction = np.array([1.0, 0.0])
             dir_length = 1.0
-        
+
         direction = direction / dir_length
-        
+
         # Move along direction until entire polygon is inside
         # Use binary-search-like approach: first find the range, then refine
         best_pos = None
@@ -858,12 +546,12 @@ def pull_movables_into_region(movables, region_poly, min_margin=0.1):
                         break
                 if found:
                     break
-        
+
         if best_pos is not None:
             mov["target"] = best_pos
         else:
             print(f"    Warning: Could not pull movable {mov.get('ElementId', '?')} inside region")
-    
+
     return adjusted_count
 
 
@@ -876,18 +564,13 @@ def greedy_optimize_region(
     placement_bounds=None,
     search_step=0.5,
     max_search_radius=50.0,
-    priority_mode="size",  # "distance", "size", "original_order"
 ):
     """
     Optimize a region using greedy placement.
-    
-    Places all movables at valid positions near their targets, guaranteeing
-    0 overlaps by construction (each object is placed only if it doesn't
-    overlap anything already placed).
-    
+
     IMPORTANT: Objects already at valid positions are placed FIRST to avoid
     displacing them unnecessarily.
-    
+
     Args:
         movables: List of movable objects in this region
         fixed_obstacles: List of fixed obstacles in this region
@@ -897,25 +580,24 @@ def greedy_optimize_region(
         placement_bounds: ((xmin, xmax), (ymin, ymax)) - required if no region_boundary
         search_step: Step size for position search
         max_search_radius: Maximum search distance from target
-        priority_mode: How to prioritize object placement
-        
+
     Returns:
         Tuple of (optimized_positions, original_positions, region_index)
     """
     if len(movables) == 0:
         return np.array([]), np.array([]), region_index
-    
+
     print(f"  Region {region_index}: {len(movables)} movables, {len(fixed_obstacles)} fixed - Greedy placement")
-    
+
     # Get original positions
     x0 = np.array([m["target"] for m in movables]).reshape(-1)
-    
+
     # Create region polygon
     if region_boundary is not None and len(region_boundary) >= 3:
         region_poly = ShapelyPolygon(region_boundary)
         if not region_poly.is_valid:
             region_poly = region_poly.buffer(0)
-        
+
         # Get bounds from region
         minx, miny, maxx, maxy = region_poly.bounds
         bounds = ((minx, maxx), (miny, maxy))
@@ -931,7 +613,7 @@ def greedy_optimize_region(
                 (positions[:, 0].min() - margin, positions[:, 0].max() + margin),
                 (positions[:, 1].min() - margin, positions[:, 1].max() + margin)
             )
-    
+
     # Create obstacle union (with buffer for separation)
     obstacle_union = create_obstacle_union(fixed_obstacles, buffer=min_separation / 2)
 
@@ -1173,7 +855,7 @@ def greedy_optimize_with_regions(
 ):
     """
     Optimize all regions using greedy placement.
-    
+
     Args:
         movables_per_region: List of movable lists per region
         fixed_per_region: List of fixed obstacle lists per region
@@ -1181,20 +863,19 @@ def greedy_optimize_with_regions(
         min_separation: Minimum separation between objects
         search_step: Step size for position search
         max_search_radius: Maximum search distance from target
-        n_jobs: Number of parallel jobs (not used yet, for API compatibility)
-        
+        n_jobs: Worker count. Values below two use the executor default.
+
     Returns:
-        Tuple of (all_results, all_x0s, region_indices)
+        Tuple of (all_results, all_x0s)
     """
     print(f"Greedy optimizing {len(regions_info)} regions...")
 
     all_results = [None] * len(regions_info)
     all_x0s = [None] * len(regions_info)
-    region_indices = [None] * len(regions_info)
 
     def optimize_one(i):
         boundary = regions_info[i].get("boundary")
-        return i, greedy_optimize_region(
+        return greedy_optimize_region(
             movables_per_region[i],
             fixed_per_region[i],
             region_boundary=boundary,
@@ -1207,261 +888,8 @@ def greedy_optimize_with_regions(
     with ThreadPoolExecutor(max_workers=n_jobs if n_jobs > 1 else None) as executor:
         futures = {executor.submit(optimize_one, i): i for i in range(len(regions_info))}
         for future in as_completed(futures):
-            i, (result, x0, idx) = future.result()
+            result, x0, i = future.result()
             all_results[i] = result
             all_x0s[i] = x0
-            region_indices[i] = idx
 
-    return all_results, all_x0s, region_indices
-
-
-# ============================================================================
-# Alternative: Grid-based placement with Hungarian assignment
-# ============================================================================
-
-def create_placement_grid(region_poly, obstacle_union, grid_step=.5, min_separation=0.3, max_movable_radius=2.0):
-    """
-    Create a grid of valid placement positions within a region.
-    
-    Args:
-        region_poly: Shapely polygon defining the region
-        obstacle_union: Union of all obstacles
-        grid_step: Spacing between grid points
-        min_separation: Minimum separation (for buffering)
-        max_movable_radius: Maximum distance from movable center to its edge
-        
-    Returns:
-        numpy array of (x, y) valid positions
-    """
-    if region_poly is None:
-        return np.array([])
-    
-    # Get bounds
-    minx, miny, maxx, maxy = region_poly.bounds
-    
-    # Total buffer needed: movable radius + separation
-    total_buffer = max_movable_radius + min_separation
-    
-    # Shrink region by total buffer
-    inner_region = region_poly.buffer(-total_buffer)
-    if inner_region.is_empty:
-        inner_region = region_poly.buffer(-min_separation)
-        if inner_region.is_empty:
-            inner_region = region_poly
-    
-    # Expand obstacles by total buffer
-    if not obstacle_union.is_empty:
-        expanded_obstacles = obstacle_union.buffer(total_buffer)
-    else:
-        expanded_obstacles = ShapelyPolygon()
-    
-    # Generate grid points
-    valid_positions = []
-    
-    for x in np.arange(minx, maxx, grid_step):
-        for y in np.arange(miny, maxy, grid_step):
-            pt = Point(x, y)
-            
-            # Check if inside region and outside obstacles
-            if inner_region.contains(pt) and not expanded_obstacles.contains(pt):
-                valid_positions.append([x, y])
-    
-    return np.array(valid_positions) if valid_positions else np.array([]).reshape(0, 2)
-
-
-def assign_objects_to_grid(movables, grid_positions, min_separation=0.3):
-    """
-    Assign movables to grid positions using greedy nearest-neighbor.
-    
-    Args:
-        movables: List of movable objects
-        grid_positions: numpy array of (x, y) valid positions
-        min_separation: Minimum separation between objects
-        
-    Returns:
-        numpy array of assigned positions (same order as movables)
-    """
-    if len(movables) == 0:
-        return np.array([])
-    
-    if len(grid_positions) == 0:
-        # No valid grid positions, return original targets
-        return np.array([m["target"] for m in movables]).reshape(-1)
-    
-    n_movables = len(movables)
-    targets = np.array([m["target"] for m in movables])
-    
-    # Build KD-tree of grid positions
-    tree = cKDTree(grid_positions)
-    
-    # Track which grid positions are used
-    used_positions = set()
-    
-    # Assign positions greedily
-    result = np.zeros(n_movables * 2)
-    
-    # Sort movables by distance to nearest grid point (closest first)
-    distances, nearest_indices = tree.query(targets, k=1)
-    order = np.argsort(distances)
-    
-    for idx in order:
-        target = targets[idx]
-        
-        # Find nearest unused grid position
-        # Query multiple neighbors and find first unused
-        k = min(len(grid_positions), 50)  # Check up to 50 nearest
-        dists, indices = tree.query(target, k=k)
-        
-        assigned_pos = None
-        for i, grid_idx in enumerate(indices):
-            if grid_idx not in used_positions:
-                assigned_pos = grid_positions[grid_idx]
-                used_positions.add(grid_idx)
-                break
-        
-        if assigned_pos is None:
-            # All nearby positions used, fall back to target
-            assigned_pos = target
-        
-        result[idx * 2] = assigned_pos[0]
-        result[idx * 2 + 1] = assigned_pos[1]
-    
-    return result
-
-
-def grid_optimize_region(
-    movables,
-    fixed_obstacles,
-    region_boundary=None,
-    region_index=0,
-    min_separation=0.3,
-    grid_step=1.0,
-):
-    """
-    Optimize a region using grid-based placement.
-    
-    NOTE: This is a simpler but less accurate approach than greedy_optimize_region.
-    Use greedy_optimize_region for better results.
-    
-    Args:
-        movables: List of movable objects
-        fixed_obstacles: List of fixed obstacles
-        region_boundary: Region boundary coordinates
-        region_index: Index for logging
-        min_separation: Minimum separation
-        grid_step: Grid spacing
-        
-    Returns:
-        Tuple of (optimized_positions, original_positions, region_index)
-    """
-    if len(movables) == 0:
-        return np.array([]), np.array([]), region_index
-    
-    print(f"  Region {region_index}: {len(movables)} movables - Grid placement")
-    
-    x0 = np.array([m["target"] for m in movables]).reshape(-1)
-    
-    # Create region polygon
-    if region_boundary is not None and len(region_boundary) >= 3:
-        region_poly = ShapelyPolygon(region_boundary)
-        if not region_poly.is_valid:
-            region_poly = region_poly.buffer(0)
-    else:
-        region_poly = None
-    
-    # Create obstacle union
-    obstacle_union = create_obstacle_union(fixed_obstacles, buffer=min_separation/2)
-    
-    # Compute max movable radius (distance from center to furthest vertex)
-    max_movable_radius = 0.0
-    for mov in movables:
-        verts = np.array(mov["verts"])
-        radius = np.max(np.linalg.norm(verts, axis=1))
-        max_movable_radius = max(max_movable_radius, radius)
-    
-    print(f"    Max movable radius: {max_movable_radius:.2f}")
-    
-    # Create placement grid
-    grid_positions = create_placement_grid(
-        region_poly, obstacle_union, grid_step, min_separation, max_movable_radius
-    )
-    
-    print(f"    Grid has {len(grid_positions)} valid positions")
-    
-    if len(grid_positions) < len(movables):
-        print(f"    WARNING: Only {len(grid_positions)} positions for {len(movables)} movables!")
-    
-    # Assign movables to grid positions WITH size checking
-    # This is similar to greedy but uses pre-computed grid positions
-    n_movables = len(movables)
-    targets = np.array([m["target"] for m in movables])
-    
-    # Build KD-tree of grid positions for fast nearest-neighbor lookup
-    if len(grid_positions) > 0:
-        tree = cKDTree(grid_positions)
-    else:
-        # No valid positions, return original
-        return x0.copy(), x0, region_index
-    
-    # Sort movables by size (largest first - harder to place)
-    def get_size(idx):
-        mov = movables[idx]
-        verts = np.array(mov["verts"])
-        return (verts[:, 0].max() - verts[:, 0].min()) * (verts[:, 1].max() - verts[:, 1].min())
-    
-    order = sorted(range(n_movables), key=get_size, reverse=True)
-    
-    result = np.zeros(n_movables * 2)
-    placed_polys = []  # Already placed movable polygons
-    used_grid_indices = set()
-    
-    for idx in order:
-        mov = movables[idx]
-        target = targets[idx]
-        
-        # Find nearest valid grid position that doesn't overlap placed objects
-        k = min(len(grid_positions), 100)  # Check up to 100 nearest
-        dists, indices = tree.query(target, k=k)
-        
-        assigned_pos = None
-        for grid_idx in indices:
-            if grid_idx in used_grid_indices:
-                continue
-            
-            pos = grid_positions[grid_idx]
-            
-            # Check if movable at this position overlaps any placed movable
-            mov_poly = get_movable_polygon(mov, pos)
-            if mov_poly is None:
-                continue
-            
-            # Buffer for separation
-            mov_poly_buffered = mov_poly.buffer(min_separation / 2)
-            
-            overlaps_placed = False
-            for placed_poly in placed_polys:
-                if mov_poly_buffered.intersects(placed_poly):
-                    overlaps_placed = True
-                    break
-            
-            if not overlaps_placed:
-                assigned_pos = pos
-                used_grid_indices.add(grid_idx)
-                placed_polys.append(mov_poly.buffer(min_separation / 2))
-                break
-        
-        if assigned_pos is None:
-            # Fall back to target position
-            print(f"    Warning: No valid grid position for movable {idx}, using target")
-            assigned_pos = target
-        
-        result[idx * 2] = assigned_pos[0]
-        result[idx * 2 + 1] = assigned_pos[1]
-    
-    # Report stats
-    pts_initial = x0.reshape(-1, 2)
-    pts_final = result.reshape(-1, 2)
-    displacements = np.linalg.norm(pts_final - pts_initial, axis=1)
-    print(f"    Avg displacement: {np.mean(displacements):.2f}, Max: {np.max(displacements):.2f}")
-    
-    return result, x0, region_index
+    return all_results, all_x0s

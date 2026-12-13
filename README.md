@@ -47,7 +47,7 @@ fixed_per_region, movables_per_region, regions_info = split_into_regions(
 3. Subtract buffered pipes from boundary
 4. Resulting pieces become separate regions
 5. Assign movables to regions based on their center point
-![Region Splitting](regions_after.png)
+Run with `--debug` to inspect `plots/regions_after.png`.
 ### 2. Pull Into Region (`greedy_optimizer.py`)
 
 Ensures all movables are **fully contained** within their assigned region before optimization.
@@ -100,23 +100,7 @@ for mov in sorted(need_placement, by_size, largest_first):
 
 ### 4. Position Search
 
-When an object needs to move, find the nearest valid position using **spiral search**:
-
-```python
-def spiral_search(center, max_radius, step=0.5, region_poly=None):
-    """Search outward from center in spiral pattern."""
-    yield center  # Try original position first
-    
-    for radius in np.arange(step, max_radius, step):
-        n_points = max(8, int(2 * π * radius / step))
-        for i in range(n_points):
-            angle = 2 * π * i / n_points
-            pos = center + radius * [cos(angle), sin(angle)]
-            
-            # Only yield positions inside region
-            if region_poly is None or region_poly.contains(Point(pos)):
-                yield pos
-```
+`find_nearest_valid_position` checks the target, searches outward on a grid-snapped spiral, then tries nearby grid slots using a KD-tree. If no valid position is found, the annotation keeps its target for final verification.
 
 ### 5. Collision Detection
 
@@ -210,59 +194,40 @@ The system generates several visualization files:
 
 | File | Description |
 |------|-------------|
-| `regions_before.png` | Two-panel view showing regions and movables before optimization |
-| `regions_after.png` | Two-panel view after optimization |
-| `before.png` | Standard view with original positions |
-| `after.png` | Standard view with optimized positions |
+| `plots/regions_before.png` | Two-panel view showing regions and movables before optimization |
+| `plots/regions_after.png` | Two-panel view after optimization |
+| `plots/before.png` | Standard view with original positions |
+| `plots/after.png` | Standard view with optimized positions |
 | `output.json` | Final positions in JSON format |
-
-## Algorithm Guarantees
-
-1. **Zero overlaps** - By construction, each object is only placed if it doesn't overlap anything already placed
-
-2. **Region containment** - All movables stay within their assigned region boundaries
-
-3. **Minimum displacement** - Objects at valid positions stay in place; others move the minimum distance needed
-
-4. **Fixed obstacle avoidance** - No movable overlaps pipes or other fixed obstacles
-
-## Files
-
-| File | Description |
-|------|-------------|
-| `main.py` | Main execution script |
-| `greedy_optimizer.py` | Greedy placement algorithm |
-| `region_simple.py` | Region splitting using pipe subtraction |
-| `polygon_utils.py` | Geometry utilities (SAT, convex hull, etc.) |
-| `json_helper.py` | JSON loading/saving |
-| `plotting.py` | Visualization functions |
 
 ## Usage
 
-```python
-from main import main
+Run from the repository root. The default input is `tests/data/AnnotationCleaner_CurveLoops.json`.
 
-# Run optimization
-main()
-
-# Or use components directly:
-from region_simple import split_into_regions
-from greedy_optimizer import greedy_optimize_with_regions, pull_movables_into_region
-
-# Split into regions
-fixed_per_region, movables_per_region, regions_info = split_into_regions(
-    movables, fixed_obstacles, placement_bounds
-)
-
-# Pull movables inside their regions
-for movs, region_info in zip(movables_per_region, regions_info):
-    pull_movables_into_region(movs, region_info["shapely_polygon"])
-
-# Run optimization
-results, x0s, indices = greedy_optimize_with_regions(
-    movables_per_region, fixed_per_region, regions_info
-)
+```bash
+python3 main.py
+python3 main.py tests/data/AnnotationCleaner_CurveLoops4.json output.json --no-regions --debug
+python3 main.py --help
 ```
+
+- `--no-regions` skips both pipe splitting and pulling. The optimizer still checks drawing bounds and fixed obstacles.
+- Automatic mode and `--force-regions` retain the pull step even when only one region remains.
+- `--debug` writes the four PNGs listed above to `plots/`.
+- Check each annotation's `state` for unresolved overlaps or placements outside its region.
+
+Install test dependencies with `python3 -m pip install -r requirements-dev.txt` and run `python3 -m pytest`.
+
+## Files
+
+| Path | Purpose |
+|------|---------|
+| `main.py` | Command-line entry point |
+| `engine/pipeline.py` | Annotation optimization workflow |
+| `engine/region_simple.py` | Region splitting |
+| `engine/greedy_optimizer.py` | Pulling and placement |
+| `engine/verification.py` | Final overlap checks |
+| `tests/data/` | Sample inputs |
+| `tests/` | Local regression tests and sample data |
 
 ## Performance
 

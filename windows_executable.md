@@ -4,15 +4,15 @@
 Annotation_cleaner/Annotation_cleaner.exe
 
 positional arguments:
-  input                 Input JSON file (default: AnnotationCleaner_CurveLoops.json)
+  input                 Input JSON file (default: tests/data/AnnotationCleaner_CurveLoops.json)
   output                Output JSON file (default: output.json)
 
 options:
   -h, --help            show this help message and exit
-  --debug               Save before/after visualization PNGs (regions_before.png, regions_after.png, before.png, after.png). (default: False)
+  --debug               Save before/after visualization PNGs in plots/ (regions_before.png, regions_after.png, before.png, after.png). (default: False)
 
 Region splitting:
-  --no-regions          Disable region splitting; treat the whole area as one region. Avoids cross-region overlaps caused by per-region optimization. (default: False)
+  --no-regions          Skip region splitting and pulling. Avoids cross-region overlaps caused by per-region optimization. (default: False)
   --force-regions       Force region splitting even when the auto-heuristic would skip it. (default: False)
   --pipe-buffer PIPE_BUFFER
                         Buffer around pipes when splitting into regions. (default: 0.5)
@@ -33,4 +33,4 @@ Greedy placement:
   --max-search-radius MAX_SEARCH_RADIUS
                         Max distance an object may travel from its target. Default: auto-tuned (median object size × 4, capped at 25). (default: None)
 
-python -m PyInstaller --onefile --clean --name Annotation_cleaner main_prod.py
+python -m PyInstaller --onefile --clean --name Annotation_cleaner main.py

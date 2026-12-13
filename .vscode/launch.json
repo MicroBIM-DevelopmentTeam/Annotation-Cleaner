@@ -5,10 +5,15 @@
     "version": "0.2.0",
     "configurations": [
         {
-            "name": "Python Main",
+            "name": "Run Annotation Cleaner",
             "type": "debugpy",
             "request": "launch",
             "program": "main.py",
+            "args": [
+                "--input", "tests/data/AnnotationCleaner_CurveLoops.json",
+                "--debug",
+                "--allow-overlaps"
+            ],
             "console": "integratedTerminal",
             "justMyCode": false
         }
