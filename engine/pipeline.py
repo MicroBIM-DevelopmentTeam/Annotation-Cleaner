@@ -8,6 +8,7 @@ from shapely.geometry import box
 from .greedy_optimizer import get_movable_polygon, greedy_optimize_region
 from .grid_optimizer import grid_geometry, grid_optimize_region
 from .json_helper import build_output_data
+from .pipe_regions import pipe_regions
 from .pipe_visibility import PipeVisibility
 from .verification import verify_overlaps_shapely
 
@@ -25,6 +26,8 @@ def run_optimization_core(
     debug=False,
     optimizer=DEFAULT_OPTIMIZER,
     plot_prefix="",
+    pipe_tolerance=4.0,
+    workers=4,
 ):
     """Place labels with min_separation expressed as a fraction of the shorter unit side."""
     if optimizer not in ("greedy", "grid"):
@@ -33,7 +36,9 @@ def run_optimization_core(
     if debug and movables:
         from utiles.plotting import plot_before
 
-        plot_before(movables, fixed_obstacles, placement_bounds, plot_prefix=plot_prefix)
+        plot_before(
+            movables, fixed_obstacles, placement_bounds, plot_prefix=plot_prefix
+        )
 
     start = time.perf_counter()
     (xmin, xmax), (ymin, ymax) = placement_bounds
@@ -47,6 +52,24 @@ def run_optimization_core(
     print(f"Running {optimizer} placement...")
 
     if optimizer == "grid":
+        regions = (
+            pipe_regions(visibility.tree.geometries, pipe_tolerance)
+            if pipe_tolerance is not None
+            else None
+        )
+        if regions is not None and movables and (len(regions.x) or len(regions.y)):
+            regions.merge_tight(
+                placement_bounds,
+                [m["target"] for m in movables],
+                np.array([np.ptp(m["verts"], axis=0) for m in movables]),
+                visibility.outlines,
+            )
+        if debug and regions is not None and movables:
+            from utiles.plotting import plot_regions
+
+            before_plot = time.perf_counter()
+            plot_regions(regions, movables, visibility, placement_bounds, plot_prefix)
+            start += time.perf_counter() - before_plot
         result, original, unresolved = grid_optimize_region(
             movables,
             fixed_obstacles,
@@ -54,6 +77,8 @@ def run_optimization_core(
             min_separation,
             max_search_radius,
             visibility=visibility,
+            regions=regions,
+            workers=workers,
         )
     elif movables:
         _, _, gap = grid_geometry(movables, min_separation)

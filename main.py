@@ -7,7 +7,11 @@ import sys
 from pathlib import Path
 
 from engine.json_helper import load_problem_data
-from engine.pipeline import DEFAULT_MIN_SEPARATION, DEFAULT_OPTIMIZER, run_optimization_core
+from engine.pipeline import (
+    DEFAULT_MIN_SEPARATION,
+    DEFAULT_OPTIMIZER,
+    run_optimization_core,
+)
 
 
 def parse_args():
@@ -22,7 +26,7 @@ def parse_args():
     p.add_argument("--allow-overlaps", default=True, action="store_true",
                    help="Warn and exit successfully if overlaps remain after saving.")
     p.add_argument("--debug", action="store_true",
-                   help="Save before/after visualization PNGs in plots/ "
+                   help="Save before/after and grid region visualization PNGs in plots/ "
                         "using the input filename as a prefix.")
 
     op = p.add_argument_group("Placement")
@@ -37,7 +41,16 @@ def parse_args():
                     help="Max distance an object may travel from its target. "
                          "Grid mode can expand an automatic radius once, up to 25.")
 
+    op.add_argument("--pipe-tolerance", type=float, default=4.0,
+                    help="Group adjacent parallel pipes within this centerline distance in drawing units.")
+    op.add_argument("--workers", type=int, default=4, help="Maximum parallel grid region processes.")
+    op.add_argument("--no-pipe-regions", action="store_true", help="Solve the whole grid jointly.")
+
     args = p.parse_args()
+    if not math.isfinite(args.pipe_tolerance) or args.pipe_tolerance < 0:
+        p.error("--pipe-tolerance must be finite and nonnegative")
+    if args.workers < 1:
+        p.error("--workers must be positive")
     if args.optimizer == "grid" and args.search_step is not None:
         p.error("--search-step applies only to --optimizer greedy")
     if not math.isfinite(args.min_separation) or args.min_separation < 0:
@@ -60,6 +73,8 @@ def main():
         search_step=args.search_step,
         max_search_radius=args.max_search_radius,
         debug=args.debug,
+        pipe_tolerance=None if args.no_pipe_regions else args.pipe_tolerance,
+        workers=args.workers,
         plot_prefix=f"{Path(args.input).stem}_",
     )
 
@@ -86,5 +101,8 @@ def main():
 
 
 if __name__ == "__main__":
+    from multiprocessing import freeze_support
+
+    freeze_support()
     success = main()
     sys.exit(0 if success else 1)

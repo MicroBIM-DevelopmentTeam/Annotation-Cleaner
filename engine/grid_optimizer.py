@@ -1,12 +1,15 @@
 """Centered rectangular grid placement with joint assignment of competing labels."""
 
 from collections import defaultdict
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
+from multiprocessing import get_context
 
 import numpy as np
 import shapely as sh
 from scipy.optimize import Bounds, LinearConstraint, milp
 from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
 
 from .greedy_optimizer import get_movable_polygon
 from .pipe_visibility import PipeVisibility
@@ -215,8 +218,268 @@ def _assign(choices, originals, valid, gap, *, allow_missing, target_crossings=N
     return selected, np.flatnonzero(solution.x[kept] > 0.5)
 
 
+@dataclass
+class CandidatePool:
+    """Ranked arrays keep unused alternatives out of the solver and GEOS."""
+
+    positions: np.ndarray
+    cells: np.ndarray
+    costs: np.ndarray
+    crosses: np.ndarray
+    vertices: np.ndarray
+
+    def choices(self, owner, start, stop):
+        span = slice(start, stop)
+        positions = self.positions[span]
+        polygons = sh.polygons(self.vertices + positions[:, None, :])
+        return [
+            Choice(owner, pos, tuple(mask), cost, poly, cross)
+            for pos, mask, cost, poly, cross in zip(
+                positions,
+                self.cells[span],
+                self.costs[span],
+                polygons,
+                self.crosses[span],
+            )
+        ]
+
+
+def _adaptive_assign(pools, originals, valid, gap, target_crossings):
+    active = [[] for _ in pools]
+    focus = set(range(len(pools)))
+    for cap in (30, 60, 120, None):
+        if cap is None:
+            focus = range(len(pools))
+        changed = False
+        for i in focus:
+            start = len(active[i])
+            if start < len(pools[i].costs):
+                active[i].extend(pools[i].choices(i, start, cap))
+                changed = True
+        if not changed and cap in (60, 120):
+            continue
+        choices = [c for group in active for c in group]
+        full = all(len(group) == len(p.costs) for group, p in zip(active, pools))
+
+        assignment = _assign(
+            choices,
+            originals,
+            valid,
+            gap,
+            allow_missing=False,
+            target_crossings=target_crossings,
+        )
+        if assignment is not None:
+            return assignment
+        if full and target_crossings is None:
+            return None
+        selected, kept = _assign(
+            choices,
+            originals,
+            valid,
+            gap,
+            allow_missing=True,
+            target_crossings=target_crossings,
+        )
+        missing = set(range(len(pools))).difference(kept, (c.owner for c in selected))
+        if full or not missing:
+            return selected, kept
+
+        # Expand labels blocking a missing label's moves or its original footprint.
+        occupied = {cell: c.owner for c in selected for cell in c.cells}
+        focus = missing.copy()
+        probes = [originals[i] for i in missing]
+        for i in missing:
+            for c in active[i]:
+                probes.append(c.polygon)
+                focus.update(occupied[cell] for cell in c.cells if cell in occupied)
+        _, neighbors = _conflicts(np.asarray(probes), sh.STRtree(originals), gap)
+        focus.update(neighbors)
+
+
+def _solve_batch(task):
+    indices, pools, originals, valid, gap, crossings = task
+    result = _adaptive_assign(pools, originals, valid, gap, crossings)
+    if result is None:
+        return None
+    return _remap(result, indices)
+
+
+def _remap(result, indices):
+    selected, kept = result
+    for c in selected:
+        c.owner = indices[c.owner]
+    return selected, [indices[i] for i in kept]
+
+
+def _include_return_blockers(repair, originals, tree, gap):
+    pending = sorted(repair)
+    while pending:
+        _, hits = _conflicts(originals[pending], tree, gap)
+        pending = sorted(set(hits) - repair)
+        repair.update(pending)
+
+
+def _available_pools(pools, placed, indices, gap):
+    frozen = sh.STRtree(np.delete(placed, indices))
+    candidates = []
+    for i in indices:
+        p = pools[i]
+        polygons = sh.polygons(p.vertices + p.positions[:, None, :])
+        blocked, _ = _conflicts(polygons, frozen, gap)
+        keep = np.ones(len(polygons), dtype=bool)
+        keep[blocked] = False
+        candidates.append(
+            CandidatePool(
+                p.positions[keep],
+                p.cells[keep],
+                p.costs[keep],
+                p.crosses[keep],
+                p.vertices,
+            )
+        )
+    return candidates
+
+
+def _retry_blocked(assignment, pools, originals, valid, gap, crossings):
+    """Reopen placements across region boundaries if frozen moves stranded a label."""
+    selected, kept = assignment
+    missing = set(range(len(pools))).difference(kept, (c.owner for c in selected))
+    if not missing:
+        return assignment
+    placed = originals.copy()
+    for c in selected:
+        placed[c.owner] = c.polygon
+    tree = sh.STRtree(placed)
+    repair = missing.copy()
+    for i in missing:
+        pool = pools[i]
+        probes = sh.polygons(pool.vertices + pool.positions[:30, None, :])
+        _, neighbors = _conflicts(probes, tree, gap)
+        repair.update(neighbors)
+    _include_return_blockers(repair, originals, tree, gap)
+    if repair == missing or len(repair) == len(pools):
+        return assignment
+    indices = sorted(repair)
+    print(
+        f"  Retrying {len(missing)} blocked labels jointly with {len(repair) - len(missing)} neighbors"
+    )
+    candidates = _available_pools(pools, placed, indices, gap)
+    moves, stays = _solve_batch(
+        (
+            indices,
+            candidates,
+            originals[indices],
+            valid[indices],
+            gap,
+            crossings[indices],
+        )
+    )
+    if len(moves) + len(stays) <= len(indices) - len(missing):
+        return assignment
+    return (
+        [c for c in selected if c.owner not in repair] + moves,
+        [i for i in kept if i not in repair] + stays,
+    )
+
+
+def _regional_assign(pools, originals, valid, gap, crossings, region_ids, workers):
+    """Solve independently, then jointly repair competing boundary placements."""
+    groups = defaultdict(list)
+    for i, key in enumerate(region_ids):
+        groups[key].append(i)
+    if len(groups) <= 1:
+        return _adaptive_assign(pools, originals, valid, gap, crossings)
+
+    def task(indices, candidates):
+        return (
+            indices,
+            candidates,
+            originals[indices],
+            valid[indices],
+            gap,
+            None if crossings is None else crossings[indices],
+        )
+
+    batches = sorted(groups.values(), key=len, reverse=True)
+    workers = min(workers, len(batches))
+    print(
+        f"  {len(batches)} occupied pipe regions, largest {len(batches[0])} labels, {workers} workers"
+    )
+    tasks = (task(indices, [pools[i] for i in indices]) for indices in batches)
+    selected, kept = [], []
+    if workers == 1:
+        results = map(_solve_batch, tasks)
+    else:
+        # Spawn avoids inheriting native solver threads on Unix and works on Windows.
+        with ProcessPoolExecutor(
+            max_workers=workers, mp_context=get_context("spawn")
+        ) as executor:
+            results = list(executor.map(_solve_batch, tasks))
+    for result in results:
+        if result is None:
+            return None
+        selected.extend(result[0])
+        kept.extend(result[1])
+
+    placed = originals.copy()
+    for c in selected:
+        placed[c.owner] = c.polygon
+    tree = sh.STRtree(placed)
+    left, right = _conflicts(placed, tree, gap)
+    repair = set(left[region_ids[left] != region_ids[right]])
+    if not repair:
+        return selected, kept
+
+    # A failed move returns to its input footprint. Include every placement
+    # that could block such a return before freezing the rest of the drawing.
+    _include_return_blockers(repair, originals, tree, gap)
+    # When the majority compete across boundaries, freezing the remainder
+    # can strand labels in a dense drawing. Keep all options in that case.
+    if 2 * len(repair) >= len(pools):
+        print("  Most labels compete across boundaries. Solving jointly.")
+        return _adaptive_assign(pools, originals, valid, gap, crossings)
+    indices = sorted(repair)
+    print(f"  Joint boundary repair for {len(indices)} labels")
+    candidates = _available_pools(pools, placed, indices, gap)
+    batch = task(indices, candidates)
+    if len(indices) > 128:
+        # Keep actual competitors together on the next pass. Each recursive
+        # repair contains less than half the labels of its parent.
+        subset = placed[indices]
+        subset_tree = sh.STRtree(subset)
+        edges = np.hstack(
+            (
+                _conflicts(subset, subset_tree, gap),
+                _conflicts(originals[indices], subset_tree, gap),
+            )
+        )
+        graph = coo_matrix((np.ones(edges.shape[1]), edges), shape=(len(indices),) * 2)
+        _, components = connected_components(graph, directed=False)
+        local = _regional_assign(*batch[1:], components, workers)
+        if local is None:
+            return None
+        result = _remap(local, indices)
+    else:
+        result = _solve_batch(batch)
+    if result is None:
+        return None
+    return (
+        [c for c in selected if c.owner not in repair] + result[0],
+        [i for i in kept if i not in repair] + result[1],
+    )
+
+
 def grid_optimize_region(
-    movables, fixed, region, separation_fraction, radius=None, *, visibility=None
+    movables,
+    fixed,
+    region,
+    separation_fraction,
+    radius=None,
+    *,
+    visibility=None,
+    regions=None,
+    workers=4,
 ):
     """Return flattened origins, original targets and indices without a valid placement."""
     if radius is not None and (not np.isfinite(radius) or radius < 0):
@@ -272,68 +535,65 @@ def grid_optimize_region(
     else:
         radii = [radius]
     for limit in radii:
-        choices = []
+        final = limit == radii[-1]
+        valid = valid_targets if final else clear_targets
+        pools = []
         for owner, i in enumerate(original_indices):
             hull = hulls[i]
             positions, cells = grid.candidates(hull, targets[i], gap, limit)
-            if not len(positions):
-                continue
             vertices = np.asarray(hull.exterior.coords)
             polygons = sh.polygons(vertices + positions[:, None, :])
-            valid = _clear(polygons, region, obstacles, gap)
-            visible = visibility.visible(movables[i], positions[valid])
-            for pos, mask, poly, clear in zip(
-                positions[valid], cells[valid], polygons[valid], visible
-            ):
-                cost = float(np.sum((pos - targets[i]) ** 2))
-                if cost > 1e-18:
-                    choices.append(
-                        Choice(
-                            owner,
-                            pos,
-                            tuple(mask),
-                            cost + valid_targets[owner] * unit.min() ** 2,
-                            poly,
-                            not clear,
-                        )
-                    )
-        clear_choices = [c for c in choices if not c.crosses]
-        print(
-            f"  Radius {limit:.3f}: {len(clear_choices)} of {len(choices)} candidates clear of crossings"
-        )
-        if limit == radii[-1]:
-            # At the widest allowed radius a joint solve can decide which
-            # labels actually need a crossing, including competition for cells.
-            assignment = _assign(
-                choices,
-                originals,
-                valid_targets,
-                gap,
-                allow_missing=False,
-                target_crossings=target_crossings,
+            costs = np.sum((positions - targets[i]) ** 2, axis=1)
+            indices = np.flatnonzero(
+                _clear(polygons, region, obstacles, gap) & (costs > 1e-18)
+            )
+            crosses = ~visibility.visible(movables[i], positions[indices])
+            if not final and not valid[owner] and crosses.all():
+                # No assignment at this radius can place this label.
+                break
+            order_by_cost = np.lexsort((costs[indices], crosses))
+            if not final:
+                order_by_cost = order_by_cost[~crosses[order_by_cost]]
+            idx = indices[order_by_cost]
+            pools.append(
+                CandidatePool(
+                    positions[idx],
+                    cells[idx],
+                    costs[idx] + valid_targets[owner] * unit.min() ** 2,
+                    crosses[order_by_cost],
+                    vertices,
+                )
             )
         else:
-            assignment = _assign(
-                clear_choices, originals, clear_targets, gap, allow_missing=False
+            print(
+                f"  Radius {limit:.3f}: {sum(len(p.costs) for p in pools)} candidates"
             )
-        if assignment is not None:
-            break
-    if assignment is None:
-        assignment = _assign(
-            choices,
-            originals,
-            valid_targets,
-            gap,
-            allow_missing=True,
-            target_crossings=target_crossings,
-        )
+            crossings = target_crossings if final else None
+            if regions is None:
+                assignment = _adaptive_assign(pools, originals, valid, gap, crossings)
+            else:
+                assignment = _regional_assign(
+                    pools,
+                    originals,
+                    valid,
+                    gap,
+                    crossings,
+                    regions.indices(targets[original_indices]),
+                    workers,
+                )
+                if final:
+                    assignment = _retry_blocked(
+                        assignment, pools, originals, valid, gap, crossings
+                    )
+            if assignment is not None:
+                break
+            continue
+        print(f"  Radius {limit:.3f}: a label has no crossing-free placement")
     selected, kept = assignment
     missing = set(range(len(movables))) - {original_indices[t] for t in kept}
     for choice in selected:
         i = original_indices[choice.owner]
         result[i] = choice.position
         missing.remove(i)
-    print(
-        f"  {len(choices)} candidates, {len(selected)} moved, {len(kept)} kept, {len(missing)} unassigned"
-    )
+    print(f"  {len(selected)} moved, {len(kept)} kept, {len(missing)} unassigned")
     return result.ravel(), targets.ravel(), missing

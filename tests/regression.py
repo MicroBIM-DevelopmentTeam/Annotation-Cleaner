@@ -22,7 +22,7 @@ def test_debug_placement(sample, tmp_path, monkeypatch):
 
     plots = ROOT / "plots"
     plots.mkdir(exist_ok=True)
-    for stage in ("before", "after"):
+    for stage in ("before", "regions", "after"):
         image = tmp_path / "plots" / f"{sample.stem}_{stage}.png"
         assert image.stat().st_size > 0
         shutil.copyfile(image, plots / image.name)

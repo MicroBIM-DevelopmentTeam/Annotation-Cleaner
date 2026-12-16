@@ -158,3 +158,60 @@ def test_sample4_placements_clear_all_geometry_and_preserve_rotation():
         shapes[: len(out)], predicate="dwithin", distance=gap - 1e-8
     )
     assert all(i == j or out[i]["state"] == "not_solved" for i, j in zip(left, right))
+
+
+def test_adaptive_limits_expand_blocker_and_leave_remote_label_capped(monkeypatch):
+    import engine.grid_optimizer as grid
+
+    vertices = np.asarray(sh.box(-0.2, -0.2, 0.2, 0.2).exterior.coords)
+
+    def pool(cells):
+        positions = np.column_stack((cells, np.zeros(len(cells))))
+        return grid.CandidatePool(
+            positions,
+            cells[:, None],
+            np.arange(len(cells), dtype=float),
+            np.zeros(len(cells), dtype=bool),
+            vertices,
+        )
+
+    pools = [pool(np.array([0])), pool(np.arange(130)), pool(np.arange(200, 340))]
+    originals = sh.box(np.arange(3), -10, np.arange(3) + 0.5, -9)
+    attempts = []
+
+    def assign(choices, *args, allow_missing, **kwargs):
+        if allow_missing:
+            return [choices[1], choices[-1]], []
+        attempts.append(np.bincount([c.owner for c in choices]).tolist())
+        if len(attempts) == 4:
+            return [choices[0], choices[2], choices[-1]], []
+        return None
+
+    monkeypatch.setattr(grid, "_assign", assign)
+    grid._adaptive_assign(pools, originals, np.zeros(3, bool), 0, None)
+    assert attempts == [[1, 30, 30], [1, 60, 30], [1, 120, 30], [1, 130, 140]]
+
+
+def test_adaptive_assignment_finds_first_move_beyond_initial_limit():
+    from engine.grid_optimizer import CandidatePool, _adaptive_assign
+
+    # A stationary label blocks the first 30 positions of the moving label.
+    vertices = np.asarray(sh.box(-0.25, -0.25, 0.25, 0.25).exterior.coords)
+    positions = np.column_stack((np.arange(31), np.zeros(31)))
+    pools = [
+        CandidatePool(
+            positions[:n],
+            np.arange(n)[:, None],
+            np.arange(n, dtype=float),
+            np.zeros(n, dtype=bool),
+            vertices,
+        )
+        for n in (31, 0)
+    ]
+    originals = np.array([sh.box(-5, -5, -4, -4), sh.box(-0.5, -1, 29.5, 1)])
+    selected, kept = _adaptive_assign(
+        pools, originals, np.array([False, True]), 0, None
+    )
+    assert list(kept) == [1]
+    assert len(selected) == 1
+    np.testing.assert_array_equal(selected[0].position, [30, 0])
