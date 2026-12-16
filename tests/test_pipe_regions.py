@@ -52,8 +52,20 @@ def test_competing_regions_repair_shared_position(workers):
     )
 
 
-def test_debug_plots_include_regions(tmp_path, monkeypatch):
-    from engine.pipeline import run_optimization_core
+@pytest.mark.parametrize("fixed_count, split", [(2999, False), (3000, True)])
+def test_combined_object_threshold(tmp_path, monkeypatch, fixed_count, split):
+    from engine import pipeline
+    from utiles import plotting
+
+    monkeypatch.setattr(plotting, "plot_before", lambda *a, **kw: None)
+    monkeypatch.setattr(plotting, "plot_after", lambda *a, **kw: None)
+    optimize = pipeline.grid_optimize_region
+
+    def check_regions(*args, **kwargs):
+        assert (kwargs["regions"] is not None) == split
+        return optimize(*args, **kwargs)
+
+    monkeypatch.setattr(pipeline, "grid_optimize_region", check_regions)
 
     monkeypatch.chdir(tmp_path)
     mov = {
@@ -65,8 +77,11 @@ def test_debug_plots_include_regions(tmp_path, monkeypatch):
         "RotationAngle": 0,
         "verts": np.array([[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]]),
     }
-    run_optimization_core([mov], [], ((0, 3), (0, 3)), debug=True, plot_prefix="demo_")
-    assert (tmp_path / "plots" / "demo_regions.png").stat().st_size > 0
+    obstacle = {"center": np.array([2.5, 2.5]), "verts": mov["verts"]}
+    pipeline.run_optimization_core(
+        [mov], [obstacle] * fixed_count, ((0, 3), (0, 3)), debug=True, plot_prefix="demo_"
+    )
+    assert (tmp_path / "plots" / "demo_regions.png").exists() == split
 
 
 def test_many_boundary_conflicts_keep_global_label_indices():

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 import main
+from engine.pipeline import PIPE_REGION_THRESHOLD
 
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLES = sorted((ROOT / "tests" / "data").glob("*.json"))
@@ -22,12 +23,15 @@ def test_debug_placement(sample, tmp_path, monkeypatch):
 
     plots = ROOT / "plots"
     plots.mkdir(exist_ok=True)
-    for stage in ("before", "regions", "after"):
+    inputs = json.loads(sample.read_text(encoding="utf-8"))
+    stages = ["before", "after"]
+    if len(inputs) > PIPE_REGION_THRESHOLD:
+        stages.append("regions")
+    for stage in stages:
         image = tmp_path / "plots" / f"{sample.stem}_{stage}.png"
         assert image.stat().st_size > 0
         shutil.copyfile(image, plots / image.name)
 
-    inputs = json.loads(sample.read_text(encoding="utf-8"))
     expected = [row for row in inputs if row["IsMovable"]]
     output = json.loads((tmp_path / "output.json").read_text(encoding="utf-8"))
     assert len(output) == len(expected)

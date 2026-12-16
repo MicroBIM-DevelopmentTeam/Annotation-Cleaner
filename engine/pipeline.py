@@ -14,6 +14,7 @@ from .verification import verify_overlaps_shapely
 
 DEFAULT_OPTIMIZER = "grid"
 DEFAULT_MIN_SEPARATION = 0.01
+PIPE_REGION_THRESHOLD = 7000
 
 
 def run_optimization_core(
@@ -52,11 +53,10 @@ def run_optimization_core(
     print(f"Running {optimizer} placement...")
 
     if optimizer == "grid":
-        regions = (
-            pipe_regions(visibility.tree.geometries, pipe_tolerance)
-            if pipe_tolerance is not None
-            else None
-        )
+        regions = None
+        total_objects = len(movables) + len(fixed_obstacles)
+        if pipe_tolerance is not None and total_objects > PIPE_REGION_THRESHOLD:
+            regions = pipe_regions(visibility.tree.geometries, pipe_tolerance)
         if regions is not None and movables and (len(regions.x) or len(regions.y)):
             regions.merge_tight(
                 placement_bounds,

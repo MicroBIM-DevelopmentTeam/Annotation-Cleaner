@@ -60,6 +60,8 @@ python3 main.py --input tests/data/AnnotationCleaner_CurveLoops4.json --output s
 
 ## Pipe regions
 
+Grid placement enables pipe splitting only when the combined count of movable labels and fixed objects exceeds 3,000. At 3,000 or fewer, the optimizer solves the whole drawing jointly and skips the regions plot.
+
 Grid placement groups labels by input origin. Vertical pipes define columns and horizontal pipes define rows. For each direction, the optimizer sorts pipe centerlines and cuts halfway across each gap larger than `--pipe-tolerance`. A gap equal to the tolerance stays in the same group. For example, horizontal pipes at Y = 0, 2 and 10 with tolerance 4 produce one cut at Y = 6. Cuts extend across the drawing. A pipe outline must be at least ten times as long as it is wide along the drawing axes to define a cut. All pipes still participate in collision and crossing checks.
 
 Before solving, the optimizer estimates usable area by subtracting the union of fixed obstacle footprints from each occupied region. When the combined area of the labels’ local bounding rectangles exceeds that estimate, it merges the region with the edge neighbor with the most spare area. This repeats until the combined area suffices or no neighbor remains. The estimate does not account for fragmentation or clearance. The regions plot shows these merged boundaries.
@@ -141,7 +143,7 @@ python3 main.py --help
 
 Install project dependencies with `python3 -m pip install -r requirements.txt` and run `python3 -m pytest`.
 
-For the full debug regression, select **Run All Annotation Regressions (Debug Plots)** in VS Code or run `python3 -m pytest -v -s tests/regression.py`. This separate, slower suite runs every JSON file in `tests/data/` through the CLI with `--debug`. It checks for overlaps, verifies the output labels, and saves all three plots per sample in `plots/`. Each case uses a temporary output directory so the project's `output.json` stays untouched.
+For the full debug regression, select **Run All Annotation Regressions (Debug Plots)** in VS Code or run `python3 -m pytest -v -s tests/regression.py`. This separate, slower suite runs every JSON file in `tests/data/` through the CLI with `--debug`. It checks for overlaps, verifies the output labels, and saves the before and after plots plus the regions plot when splitting is enabled in `plots/`. Each case uses a temporary output directory so the project's `output.json` stays untouched.
 
 ## Files
 

@@ -10,7 +10,7 @@
             "request": "launch",
             "program": "main.py",
             "args": [
-                "--input", "tests/data/AnnotationCleaner_CurveLoops6.json",
+                "--input", "tests/data/AnnotationCleaner_CurveLoops4.json",
                 "--debug",
             ],
             "console": "integratedTerminal",
